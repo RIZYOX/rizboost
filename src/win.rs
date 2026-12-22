@@ -1095,6 +1095,9 @@ mod tests {
         let origin = active_plan();
         // La priorité de départ est héritée du lanceur : pas toujours « normale ».
         let start = class(game.id());
+        // Valeur choisie, différente de celle de Windows : on vérifie que c'est bien elle qui revient.
+        assert!(set_memory_priority(&open_process(bg.id(), PROCESS_SET_INFORMATION).unwrap(), MEMORY_PRIORITY_BELOW_NORMAL));
+        assert_eq!(memory(bg.id()), MEMORY_PRIORITY_BELOW_NORMAL);
         let mut c = Config { eco_all: false, eco_list: vec!["rizfond.exe".into()], power: if plan { Power::High } else { Power::Keep }, ..Default::default() };
         let p = |id: &str, protected| Profile { id: id.into(), name: id.into(), exes: vec![format!("{id}.exe")], protected, anticheat: if protected { "Test".into() } else { String::new() }, priority: Priority::High, high_gpu: false, ..Default::default() };
         // Le test ne doit réagir qu'à ses faux jeux, pas à un vrai jeu déjà ouvert.
@@ -1118,7 +1121,7 @@ mod tests {
         game.kill().unwrap(); game.wait().unwrap();
         wait("fin de session", &|| !active(&e));
         assert!(!eco(bg.id()), "arrière-plan restauré");
-        assert_eq!((class(bg.id()), memory(bg.id())), (start, MEMORY_PRIORITY_NORMAL), "tout est rendu");
+        assert_eq!((class(bg.id()), memory(bg.id())), (start, MEMORY_PRIORITY_BELOW_NORMAL), "tout est rendu");
         assert_eq!(active_plan(), origin, "plan d'origine");
         // Jeu protégé : le reste s'applique, mais le processus n'est pas touché.
         let before = class(safe.id());
@@ -1129,6 +1132,7 @@ mod tests {
         // Fermer l'app en pleine partie remet aussi tout en place.
         e.shutdown();
         assert!(!eco(bg.id()));
+        assert_eq!((class(bg.id()), memory(bg.id())), (start, MEMORY_PRIORITY_BELOW_NORMAL));
         assert_eq!(active_plan(), origin);
         for p in [&mut bg, &mut safe] { let _ = p.kill(); let _ = p.wait(); }
         sleep(Duration::from_millis(300));
