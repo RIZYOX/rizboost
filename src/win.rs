@@ -914,6 +914,8 @@ mod tests {
         let eco = |pid| throttling(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap()).unwrap().StateMask & 1 == 1;
         let wait = |what: &str, f: &dyn Fn() -> bool| { let t = Instant::now(); while !f() { assert!(t.elapsed() < Duration::from_secs(15), "délai dépassé : {what}"); sleep(Duration::from_millis(100)); } };
         let origin = active_plan();
+        // La priorité de départ est héritée du lanceur : pas toujours « normale ».
+        let start = class(game.id());
         let mut c = Config { eco_list: vec!["rizfond.exe".into()], power: if plan { Power::High } else { Power::Keep }, ..Default::default() };
         let p = |id: &str, protected| Profile { id: id.into(), name: id.into(), exes: vec![format!("{id}.exe")], protected, anticheat: if protected { "Test".into() } else { String::new() }, priority: Priority::High, high_gpu: false, ..Default::default() };
         // Le test ne doit réagir qu'à ses faux jeux, pas à un vrai jeu déjà ouvert.
@@ -928,7 +930,7 @@ mod tests {
         assert!(eco(bg.id()), "arrière-plan en éco");
         // Fermer l'app en pleine partie rend sa priorité au jeu.
         e.shutdown();
-        assert_eq!(class(game.id()), NORMAL_PRIORITY_CLASS, "priorité rendue");
+        assert_eq!(class(game.id()), start, "priorité rendue");
         assert_eq!(active_plan(), origin);
         e = Engine::start(cfg.clone(), || {});
         wait("reprise de session", &|| active(&e));
