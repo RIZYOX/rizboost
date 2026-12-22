@@ -1,5 +1,5 @@
 //! Partie Linux : sysctl, ntsync, profil d'énergie. Écrit dans /etc via pkexec.
-use crate::{games::{Cores, Priority}, store::{Backup, Power, Saved}, tweaks::{Evidence::*, Status, Tweak}};
+use crate::{disks::{Drive, Media}, games::{Cores, Priority}, store::{Backup, Power, Saved}, tweaks::{Evidence::*, Status, Tweak}};
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}};
 
 pub const TWEAKS: &[Tweak] = &[
@@ -87,10 +87,17 @@ pub fn revert(id: &str) -> Result<(), String> {
 fn ok(cmd: &str, args: &[&str]) -> bool { Command::new(cmd).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) }
 pub fn has(cmd: &str) -> bool { std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file())) }
 
-pub fn run_elevated(args: &[&str]) -> Result<(), String> {
+pub fn clean_components() -> i32 { 0 }
+/// TRIM d'un SSD monté. Refuse tout ce qui n'est pas dans la liste des disques.
+pub fn trim(root: &str) -> i32 { if drives().iter().any(|d| d.letter() == root && matches!(d.media, Media::Nvme | Media::Ssd)) && ok("fstrim", &[root]) { 0 } else { 1 } }
+pub fn compress(_: &Path, _: bool) -> bool { false }
+pub fn disk_size(_: &Path, len: u64) -> u64 { len }
+pub fn reveal(p: &Path) { open(&if p.is_dir() { p } else { p.parent().unwrap_or(p) }.to_string_lossy()); }
+
+pub fn run_elevated(args: &[&str], _: u32) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let s = Command::new("pkexec").arg(exe).args(args).status().map_err(|_| "pkexec est introuvable : installez polkit.".to_string())?;
-    match s.code() { Some(0) => Ok(()), Some(126 | 127) => Err("Droits administrateur refusés : rien n'a été changé.".into()), c => Err(format!("Certains réglages ont échoué (code {c:?}).")) }
+    match s.code() { Some(0) => Ok(()), Some(126 | 127) => Err("Droits administrateur refusés : rien n'a été changé.".into()), c => Err(format!("L'opération a échoué en partie (code {c:?}).")) }
 }
 pub fn open(target: &str) { let _ = Command::new("xdg-open").arg(target).stderr(Stdio::null()).spawn(); }
 
@@ -129,9 +136,10 @@ pub fn wanted_plan(mode: Power) -> Option<String> {
     (active_plan()? != want).then(|| want.to_string())
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Eco;
 /// Baisser puis remonter la priorité demande root sous Linux : on ne le fait pas.
-pub fn eco_on(_: &[String], _: u32) -> Vec<Eco> { vec![] }
+pub fn eco_on(_: &[String], _: bool, _: impl Fn(&str) -> bool, _: u32) -> Vec<Eco> { vec![] }
 pub fn eco_off(_: Vec<Eco>) {}
 pub struct Tuned;
 pub fn tune_game(_: u32, _: Priority, _: Cores) -> (Vec<String>, Option<Tuned>) { (vec![], None) }
@@ -169,8 +177,8 @@ pub fn close_app(_: &[u32]) -> usize { 0 }
 pub struct Startup { pub name: String, pub enabled: bool }
 pub fn startup() -> Vec<Startup> { vec![] }
 pub fn set_startup(_: &str, _: bool) -> Result<(), String> { Ok(()) }
-pub fn trash() -> (u64, u64) { (0, 0) }
-pub fn empty_trash() -> bool { false }
+pub fn trash(_: &Path) -> (u64, u64) { (0, 0) }
+pub fn empty_trash(_: &Path) -> bool { false }
 pub fn dark_title() {}
 /// (libre, total) de la partition racine, lu avec `df`.
 pub fn disk() -> (u64, u64) {
@@ -178,6 +186,31 @@ pub fn disk() -> (u64, u64) {
     let v: Vec<u64> = o.lines().last().unwrap_or("").split_whitespace().filter_map(|x| x.parse().ok()).collect();
     (v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0))
 }
+/// Disques montés, d'après `lsblk`.
+pub fn drives() -> Vec<Drive> {
+    let o = Command::new("lsblk").args(["-J", "-b", "-o", "NAME,MODEL,ROTA,TRAN,MOUNTPOINT,LABEL,FSAVAIL,FSSIZE"]).stderr(Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+    parse_lsblk(&o)
+}
+fn parse_lsblk(json: &[u8]) -> Vec<Drive> {
+    fn walk(v: &serde_json::Value, model: &str, tran: &str, rota: bool, out: &mut Vec<Drive>) {
+        let text = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+        // Selon la version, les nombres sont du texte ou de vrais nombres.
+        let num = |k: &str| v[k].as_u64().or_else(|| v[k].as_str()?.parse().ok()).unwrap_or(0);
+        let or = |k: &str, d: &str| { let t = text(k); if t.is_empty() { d.to_string() } else { t } };
+        let (model, tran, rota) = (or("model", model), or("tran", tran), v["rota"].as_bool().unwrap_or(v["rota"].as_str() == Some("1")) || (v["rota"].is_null() && rota));
+        let (m, total) = (text("mountpoint"), num("fssize"));
+        if m.starts_with('/') && !m.starts_with("/boot") && !m.starts_with("/snap") && total > 1 << 30 {
+            let media = match tran.as_str() { "nvme" => Media::Nvme, "usb" => Media::Usb, _ if rota => Media::Hdd, "" => Media::Unknown, _ => Media::Ssd };
+            out.push(Drive { system: m == "/", root: m.into(), label: text("label"), model: model.clone(), media, free: num("fsavail"), total, ntfs: false });
+        }
+        for c in v["children"].as_array().into_iter().flatten() { walk(c, &model, &tran, rota, out); }
+    }
+    let v: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+    let mut out = vec![];
+    for d in v["blockdevices"].as_array().into_iter().flatten() { walk(d, "", "", false, &mut out); }
+    out
+}
+
 pub fn summary() -> Vec<(&'static str, String, String)> {
     let cpu = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let name = cpu.lines().find(|l| l.starts_with("model name")).and_then(|l| l.split(": ").nth(1)).unwrap_or("Inconnu").replace("AMD ", "").replace("(R)", "").replace("(TM)", "");
@@ -216,4 +249,16 @@ pub fn launch_line() -> String {
     if has("mangohud") { v.push("mangohud"); }
     v.push("%command%");
     v.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn lit_lsblk() {
+        let j = br#"{"blockdevices":[{"name":"sda","model":"WDC","rota":true,"tran":"sata","mountpoint":null,"children":[{"name":"sda1","rota":true,"tran":null,"mountpoint":"/mnt/jeux","label":"Jeux","fsavail":"500000000000","fssize":"750000000000"}]},
+            {"name":"nvme0n1","model":"Kingston","rota":"0","tran":"nvme","mountpoint":null,"children":[{"name":"p1","rota":"0","mountpoint":"/boot/efi","fssize":2000000000},{"name":"p2","rota":"0","mountpoint":"/","fsavail":100000000000,"fssize":400000000000}]}]}"#;
+        let d = parse_lsblk(j);
+        assert_eq!(d.iter().map(|d| (d.letter(), d.media, d.system)).collect::<Vec<_>>(), [("/mnt/jeux".into(), Media::Hdd, false), ("/".into(), Media::Nvme, true)]);
+        assert_eq!((d[0].model.as_str(), d[0].free), ("WDC", 500_000_000_000));
+    }
 }

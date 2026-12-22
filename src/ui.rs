@@ -2,17 +2,21 @@ use crate::{bench::{self, Stats}, clean, diag::{self, Level}, games::{self, Core
 use eframe::egui::{self, Align, Button, Frame, Label, Layout, Margin, RichText, Ui, vec2};
 use std::{path::PathBuf, sync::{Arc, Mutex, mpsc}, time::Duration};
 
+mod storage;
+use storage::Storage;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Tab { Home, Games, Fps, Ram, Clean, Diag, Bench, Myths, Settings }
 const TABS: [(Tab, Icon, &str); 9] = [(Tab::Home, Icon::Home, "Accueil"), (Tab::Games, Icon::Games, "Jeux"), (Tab::Fps, Icon::Fps, "FPS"), (Tab::Ram, Icon::Ram, "Mémoire"), (Tab::Clean, Icon::Disk, "Stockage"),
     (Tab::Diag, Icon::Diag, "Diagnostic"), (Tab::Bench, Icon::Bench, "Mesurer"), (Tab::Myths, Icon::Myths, "Idées reçues"), (Tab::Settings, Icon::Options, "Options")];
 
 struct Mem { used: u64, total: u64, apps: Vec<sys::AppMem>, startup: Vec<sys::Startup> }
-struct Overview { summary: Vec<(&'static str, String, String)>, ram: (u64, u64), disk: (u64, u64) }
+struct Overview { summary: Vec<(&'static str, String, String)>, ram: (u64, u64), drives: Vec<crate::disks::Drive> }
 
 enum Msg {
     Tweaks(Vec<(Tweak, Status)>), TweaksDone(Result<(), String>, bool), Diag(Vec<diag::Item>), Games(Vec<(Installed, Option<PathBuf>, Option<&'static str>)>),
     Scan(Vec<clean::Target>), Cleaned(u64, usize, Option<String>), Mem(Mem), Overview(Overview), Update(Result<Option<Update>, String>, bool), Installed(Result<String, String>), Sleep(f64, f64),
+    Mapped(PathBuf, Option<crate::disks::Map>), GameSizes(Vec<crate::disks::GameSize>), Packed(String, crate::disks::GameSize, bool), Trimmed(String, Result<(), String>),
 }
 
 enum Upd { Checking, UpToDate, Available(Update), Installing(String), Ready(String), Error(String) }
@@ -25,7 +29,7 @@ pub struct App {
     captures: [Option<Stats>; 2], slot: usize, path: String, sleep: Option<(f64, f64)>, sleeping: bool,
     scan: Option<Vec<clean::Target>>, scanning: bool, confirm_clean: bool,
     mem: Option<Mem>, over: Option<Overview>, confirm_close: Option<(String, Vec<u32>, u64)>,
-    upd: Upd, autostart: bool, eco_text: String,
+    upd: Upd, autostart: bool, eco_text: String, keep_text: String, st: Storage,
 }
 
 impl App {
@@ -37,10 +41,10 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let engine = Engine::start(cfg.clone(), move || ctx.request_repaint());
         let (tx, rx) = mpsc::channel();
-        let eco_text = cfg.lock().unwrap().eco_list.join("\n");
+        let (eco_text, keep_text) = { let c = cfg.lock().unwrap(); (c.eco_list.join("\n"), c.eco_keep.join("\n")) };
         let a = Self { cfg, engine, tx, rx, tab: Tab::Home, tweaks: vec![], busy: true, reboot: false, notice: None, diag: None, installed: None,
             search: String::new(), selected: None, edit: None, picker: None, confirm_max: false, captures: [None, None], slot: 0, path: String::new(), sleep: None, sleeping: false,
-            scan: None, scanning: true, confirm_clean: false, mem: None, over: None, confirm_close: None, upd: Upd::Checking, autostart: sys::autostart(), eco_text };
+            scan: None, scanning: true, confirm_clean: false, mem: None, over: None, confirm_close: None, upd: Upd::Checking, autostart: sys::autostart(), eco_text, keep_text, st: Storage::default() };
         a.refresh(&cc.egui_ctx);
         a.job(&cc.egui_ctx, || Msg::Diag(diag::run()));
         a.overview(&cc.egui_ctx);
@@ -54,7 +58,7 @@ impl App {
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || { let _ = tx.send(f()); ctx.request_repaint(); });
     }
-    fn overview(&self, ctx: &egui::Context) { self.job(ctx, || Msg::Overview(Overview { summary: sys::summary(), ram: sys::ram(), disk: sys::disk() })); }
+    fn overview(&self, ctx: &egui::Context) { self.job(ctx, || Msg::Overview(Overview { summary: sys::summary(), ram: sys::ram(), drives: sys::drives() })); }
     fn scan_disk(&self, ctx: &egui::Context) { self.job(ctx, || Msg::Scan(clean::scan())); }
     fn scan_mem(&self, ctx: &egui::Context, wait: u64) {
         let games = games::all(&self.cfg.lock().unwrap());
@@ -66,7 +70,7 @@ impl App {
     }
     fn go(&mut self, ctx: &egui::Context, t: Tab) {
         (self.tab, self.notice) = (t, None);
-        match t { Tab::Ram => self.scan_mem(ctx, 0), Tab::Home => self.overview(ctx), _ => {} }
+        match t { Tab::Ram => self.scan_mem(ctx, 0), Tab::Home | Tab::Clean => self.overview(ctx), _ => {} }
     }
     fn refresh(&self, ctx: &egui::Context) { self.job(ctx, || Msg::Tweaks(sys::TWEAKS.iter().map(|t| (*t, sys::status(t.id))).collect())); }
 
@@ -113,6 +117,11 @@ impl App {
                     Err(e) => self.upd = Upd::Error(e),
                 },
                 Msg::Installed(r) => self.upd = match r { Ok(v) => Upd::Ready(v), Err(e) => Upd::Error(e) },
+                // Une lecture remplacée par une autre entre-temps est ignorée.
+                Msg::Mapped(root, m) => if self.st.mapping.as_ref().is_some_and(|x| x.0 == root) && (m.is_some() || self.st.mapping.as_ref().is_some_and(|x| x.1.stop.load(std::sync::atomic::Ordering::Relaxed))) { (self.st.map, self.st.mapping) = (m, None); },
+                Msg::GameSizes(g) => self.st.games = Some(g),
+                Msg::Trimmed(l, r) => { self.st.working = None; self.notice = Some(match r { Ok(()) => (true, format!("Entretien de {l} terminé.")), Err(e) => (false, e) }); }
+                Msg::Packed(n, g, ok) => { self.packed(n, g, ok); self.overview(ctx); }
                 Msg::Sleep(a, b) => { self.sleep = Some((a, b)); self.sleeping = false; }
             }
         }
@@ -143,10 +152,14 @@ impl eframe::App for App {
         theme::background(ui);
         let slot = ui.painter().add(egui::Shape::Noop);
         let side = egui::Panel::left("nav").exact_size(224.0).resizable(false).show_separator_line(false).frame(Frame::NONE.outer_margin(Margin { left: 16, right: 0, top: 16, bottom: 16 }).inner_margin(Margin::symmetric(12, 18))).show(ui, |ui| {
-            ui.horizontal(|ui| { ui.add_space(12.0); ui.label(strong("RizBoost", 23.0)); });
-            ui.horizontal(|ui| { ui.add_space(12.0); ui.label(RichText::new(format!("version {}", env!("CARGO_PKG_VERSION"))).size(12.5).color(MUTED)); });
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                theme::badge(ui, Icon::Fps, ACCENT, 38.0);
+                ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 0.0; ui.label(strong("RizBoost", 21.0)); ui.label(RichText::new(format!("version {}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED)); });
+            });
             ui.add_space(14.0);
             ui.spacing_mut().item_spacing.y = 4.0;
+            theme::nav_cursor(ui, TABS.iter().position(|t| t.0 == self.tab).unwrap_or(0), 44.0);
             for (t, i, name) in TABS { if theme::nav(ui, self.tab == t, i, name) { self.go(&ctx, t); } }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 if let Upd::Ready(v) = &self.upd {
@@ -194,47 +207,62 @@ impl App {
             (s.active.as_ref().map(|a| (a.game.clone(), a.since.elapsed().as_secs() / 60, a.notes.clone())), s.manual, s.log.iter().take(14).cloned().collect::<Vec<_>>())
         };
         title(ui, "Accueil", "Lancez un jeu : son profil s'applique tout seul, et tout revient comme avant à la fermeture.");
-        card_edge(ui, if active.is_some() { GOOD.gamma_multiply(0.8) } else { EDGE }, |ui| ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let mut all = self.cfg.lock().unwrap().eco_all;
+        let was = all;
+        card_edge(ui, if active.is_some() { GOOD.gamma_multiply(0.8) } else { EDGE }, |ui| {
+            ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if manual { if ui.button("Arrêter la session").clicked() { self.engine.shared.lock().unwrap().manual = false; } }
                 else if active.is_none() && ui.button("Démarrer à la main").clicked() { self.engine.shared.lock().unwrap().manual = true; }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| match &active {
-                    Some((g, min, notes)) => {
-                        ui.label(strong(format!("Session en cours : {g}"), 19.0).color(GOOD));
-                        ui.label(RichText::new(format!("depuis {min} min")).color(MUTED));
-                        for n in notes { ui.label(format!("•  {n}")); }
-                    }
-                    None => {
-                        let auto = self.cfg.lock().unwrap().auto_session;
-                        ui.label(strong(if auto { "En attente d'un jeu" } else { "Détection des jeux coupée" }, 19.0));
-                        ui.label(RichText::new(if auto { "Gardez RizBoost ouvert ou réduit pendant que vous jouez." } else { "Réactivez-la dans Options, ou démarrez une session à la main." }).color(MUTED));
-                    }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    theme::badge(ui, Icon::Games, if active.is_some() { GOOD } else { TEAL }, 52.0);
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| match &active {
+                        Some((g, min, notes)) => {
+                            ui.label(strong(g.as_str(), 21.0).color(GOOD));
+                            ui.label(RichText::new(format!("Optimisé depuis {min} min")).color(MUTED));
+                            for n in notes { ui.label(format!("•  {n}")); }
+                        }
+                        None => {
+                            let auto = self.cfg.lock().unwrap().auto_session;
+                            ui.label(strong(if auto { "En attente d'un jeu" } else { "Détection des jeux coupée" }, 21.0));
+                            ui.label(RichText::new(if auto { "Gardez RizBoost ouvert ou réduit pendant que vous jouez." } else { "Réactivez-la dans Options, ou démarrez une session à la main." }).color(MUTED));
+                        }
+                    });
                 });
-            });
-        }));
+            }));
+            if cfg!(windows) {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if let Some(i) = theme::segments(ui, "level", &["Équilibré", "Maximum"], all as usize) { all = i == 1; }
+                    ui.add_space(6.0);
+                    ui.add(Label::new(RichText::new(if all { "En jeu, tous vos programmes ouverts passent au ralenti, sauf la voix, l'enregistrement et les périphériques." } else { "En jeu, seuls les programmes de la liste d'Options passent au ralenti." }).color(MUTED)).wrap());
+                });
+            }
+        });
+        if all != was { self.change(|c| c.eco_all = all); }
 
-        let (rec, usable) = (self.missing(|t| t.recommended), self.tweaks.iter().filter(|(_, s)| !matches!(s, Status::Unsupported(_))).count());
-        let done = self.tweaks.iter().filter(|(_, s)| matches!(s, Status::Active { .. })).count();
-        let o = self.over.as_ref();
-        let ((used, total), (free, disk)) = o.map_or(((0, 0), (0, 0)), |o| (o.ram, o.disk));
-        let junk: u64 = self.scan.iter().flatten().filter(|t| t.checked).map(|t| t.size).sum();
+        let (rec, usable) = (self.missing(|t| t.recommended), self.tweaks.iter().filter(|(t, s)| !matches!(s, Status::Unsupported(_)) && t.evidence != Evidence::Weak).count());
+        let done = self.tweaks.iter().filter(|(t, s)| matches!(s, Status::Active { .. }) && t.evidence != Evidence::Weak).count();
+        let (used, total) = self.over.as_ref().map_or((0, 0), |o| o.ram);
+        let drives = self.over.as_ref().map(|o| o.drives.clone()).unwrap_or_default();
+        let (free, disk) = drives.iter().filter(|d| !d.removable()).fold((0, 0), |a, d| (a.0 + d.free, a.1 + d.total));
+        let junk: u64 = self.scan.iter().flatten().map(clean::Target::picked).sum();
         let pct = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f32 / b as f32 };
-        let heat = |f: f32| if f > 0.9 { BAD } else if f > 0.75 { ACCENT } else { GOOD };
         let mut act = None;
         ui.columns(3, |c| {
             tile(&mut c[0], "FPS", |ui| {
-                ring(ui, 128.0, done as f32 / usable.max(1) as f32, &format!("{done}/{usable}"), "réglages actifs", ACCENT);
+                ring(ui, 132.0, done as f32 / usable.max(1) as f32, &format!("{done}/{usable}"), "réglages actifs", ACCENT);
                 ui.add_space(6.0);
                 if rec.is_empty() { if ui.button("Voir les réglages").clicked() { act = Some(3); } }
                 else if ui.add_enabled(!self.busy, primary(&format!("Optimiser ({})", rec.len()))).clicked() { act = Some(0); }
             });
             tile(&mut c[1], "Mémoire", |ui| {
-                ring(ui, 128.0, pct(used, total), &format!("{:.0} %", pct(used, total) * 100.0), "utilisée", heat(pct(used, total)));
+                ring(ui, 132.0, pct(used, total), &format!("{:.0} %", pct(used, total) * 100.0), "utilisée", heat(pct(used, total)));
                 ui.add_space(6.0);
                 if ui.button("Voir ce qui consomme").clicked() { act = Some(1); }
             });
             tile(&mut c[2], "Stockage", |ui| {
-                ring(ui, 128.0, pct(disk - free, disk), &clean::human(free), "libres", heat(pct(disk - free, disk)));
+                ring(ui, 132.0, pct(disk - free, disk), &clean::human(free), "libres en tout", BLUE);
                 ui.add_space(6.0);
                 if ui.add_enabled(!self.scanning, Button::new(if self.scanning { "Analyse en cours".into() } else { format!("Nettoyer {}", clean::human(junk)) })).clicked() { act = Some(2); }
             });
@@ -247,6 +275,9 @@ impl App {
             ui.add(Label::new(strong(v.as_str(), 16.0)).truncate());
             ui.add(Label::new(RichText::new(d).size(12.5).color(MUTED)).truncate());
         }); }); }
+        let mut pick = false;
+        for row in drives.chunks(4) { ui.columns(if drives.len() > 3 { 4 } else { 3 }, |c| for (ui, d) in c.iter_mut().zip(row) { pick |= storage::drive_card(ui, d, false); }); }
+        if pick { self.go(&ctx, Tab::Clean); }
         if let Some(w) = self.diag.as_ref().map(|d| d.iter().filter(|i| i.level == Level::Warn).count()).filter(|n| *n > 0) {
             let mut open = false;
             card_edge(ui, ACCENT.gamma_multiply(0.7), |ui| {
@@ -271,7 +302,13 @@ impl App {
         });
         ui.add_space(8.0);
         let mut todo = None;
-        for (t, s) in &self.tweaks {
+        for (name, i, color) in [("Jeu et affichage", Icon::Games, TEAL), ("Noyau", Icon::Code, TEAL), ("Arrière-plan", Icon::Layers, BLUE), ("Système et disques", Icon::Disk, SAND)] {
+        let list: Vec<_> = self.tweaks.iter().filter(|(t, _)| tweaks::section(t.id) == name).collect();
+        if list.is_empty() { continue; }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| { theme::badge(ui, i, color, 32.0); ui.label(strong(name, 18.0)); let on = list.iter().filter(|(_, s)| matches!(s, Status::Active { .. })).count(); ui.label(RichText::new(format!("{on} sur {} en place", list.len())).color(MUTED)); });
+        ui.add_space(6.0);
+        for (t, s) in list {
             card(ui, |ui| ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 match s {
                     Status::Inactive => if ui.add_enabled_ui(!self.busy, |ui| theme::switch(ui, false, t.name)).inner.clicked() { todo = Some((Action::Apply, t.id)); },
@@ -281,15 +318,17 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.label(strong(t.name, 16.0));
-                    ui.label(RichText::new(t.desc).color(MUTED));
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(strong(t.name, 16.0));
                         chip(ui, t.evidence.label(), match t.evidence { Evidence::Proven => GOOD, Evidence::Situational => ACCENT, Evidence::Weak => BAD });
-                        if t.admin { chip(ui, "Administrateur", MUTED); }
-                        if t.reboot { chip(ui, "Redémarrage", MUTED); }
+                        let usable = !matches!(s, Status::Unsupported(_));
+                        if t.admin && usable { chip(ui, "Administrateur", MUTED); }
+                        if t.reboot && usable { chip(ui, "Redémarrage", MUTED); }
                     });
+                    ui.label(RichText::new(t.desc).color(MUTED));
                 });
             })));
+        }
         }
         if let Some((a, id)) = todo { self.run_tweaks(&ctx, a, vec![id]); }
         let n = sys::exe_prefs_count();
@@ -307,7 +346,7 @@ impl App {
         let (mut close, mut start, mut again) = (None, None, false);
         card(ui, |ui| ui.horizontal(|ui| {
             let f = m.used as f32 / m.total.max(1) as f32;
-            ring(ui, 118.0, f, &format!("{:.0} %", f * 100.0), "utilisée", if f > 0.9 { BAD } else if f > 0.75 { ACCENT } else { GOOD });
+            ring(ui, 118.0, f, &format!("{:.0} %", f * 100.0), "utilisée", heat(f));
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(18.0);
@@ -327,7 +366,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.allocate_ui_with_layout(vec2(76.0, 32.0), Layout::right_to_left(Align::Center), |ui| { ui.set_width(76.0); if a.closable && ui.button("Fermer").clicked() { close = Some((a.name.clone(), a.pids.clone(), a.bytes)); } });
                         ui.allocate_ui_with_layout(vec2(64.0, 20.0), Layout::right_to_left(Align::Center), |ui| { ui.set_width(64.0); ui.label(strong(clean::human(a.bytes), 14.0)) });
-                        bar(ui, a.bytes as f32 / top as f32, ACCENT);
+                        bar(ui, a.bytes as f32 / top as f32, BLUE);
                     });
                 });
             }
@@ -414,7 +453,7 @@ impl App {
                 if cfg!(windows) {
                     ui.label("Pendant le jeu"); ui.vertical(|ui| {
                         toggle(ui, &mut p.timer, "Minuterie précise (si activée dans FPS)");
-                        toggle(ui, &mut p.eco, "Programmes d'arrière-plan en mode éco");
+                        toggle(ui, &mut p.eco, "Arrière-plan calmé");
                         toggle(ui, &mut p.high_gpu, "Imposer la carte graphique dédiée");
                         toggle(ui, &mut p.fso_off, "Couper les optimisations plein écran (vieux jeux DX9 à DX11)");
                     }); ui.end_row();
@@ -457,10 +496,15 @@ impl App {
         for i in d {
             card(ui, |ui| {
                 let (c, tag) = match i.level { Level::Warn => (ACCENT, "À corriger"), Level::Info => (MUTED, "Info"), Level::Ok => (GOOD, "Bon") };
-                chip(ui, tag, c);
-                ui.label(strong(i.title.as_str(), 16.0));
-                ui.label(RichText::new(&i.detail).color(MUTED));
-                if let Some((name, target)) = i.link && ui.button(name).clicked() { sys::open(target); }
+                ui.horizontal(|ui| {
+                    theme::badge(ui, match i.level { Level::Warn => Icon::Alert, Level::Info => Icon::Diag, Level::Ok => Icon::Fps }, c, 40.0);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| { ui.label(strong(i.title.as_str(), 16.0)); chip(ui, tag, c); });
+                        ui.label(RichText::new(&i.detail).color(MUTED));
+                        if let Some((name, target)) = i.link && ui.button(name).clicked() { sys::open(target); }
+                    });
+                });
             });
         }
     }
@@ -509,30 +553,6 @@ impl App {
         });
     }
 
-    fn clean_tab(&mut self, ui: &mut Ui) {
-        title(ui, "Stockage", "Libère de la place. Cela n'ajoute pas d'images par seconde, sauf si le disque est presque plein.");
-        let ctx = ui.ctx().clone();
-        let empty = vec![];
-        let total: u64 = self.scan.as_ref().unwrap_or(&empty).iter().filter(|t| t.checked).map(|t| t.size).sum();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(total > 0 && !self.scanning, primary(&format!("Nettoyer {}", clean::human(total)))).clicked() { self.confirm_clean = true; }
-            if ui.add_enabled(!self.scanning, Button::new("Analyser de nouveau")).clicked() { self.scanning = true; self.scan_disk(&ctx); }
-            if self.scanning { ui.spinner(); }
-        });
-        ui.add_space(8.0);
-        for t in self.scan.iter_mut().flatten() { card(ui, |ui| ui.horizontal(|ui| ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::switch(ui, t.checked, t.name).clicked() { t.checked = !t.checked; }
-            ui.add_space(6.0);
-            ui.label(strong(clean::human(t.size), 17.0).color(if t.checked && t.size > 0 { ACCENT } else { TEXT }));
-            ui.add_space(8.0);
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(strong(t.name, 16.0));
-                ui.label(RichText::new(t.note).color(MUTED));
-                ui.label(RichText::new(if t.kind == clean::Kind::Trash { format!("{} éléments", t.files) } else { format!("{} fichiers", t.files) }).size(12.5).color(MUTED));
-            });
-        }))); }
-    }
-
     fn settings(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         title(ui, "Options", "");
@@ -543,15 +563,23 @@ impl App {
             changed |= toggle(ui, &mut c.auto_session, "Détecter les jeux et appliquer leur profil");
             if cfg!(windows) {
                 changed |= toggle(ui, &mut c.timer, "Minuterie à 0,5 ms pendant le jeu (demande le réglage « Minuterie précise »)");
-                changed |= toggle(ui, &mut c.eco_background, "Mettre l'arrière-plan en mode éco pendant le jeu");
+                changed |= toggle(ui, &mut c.eco_background, "Calmer l'arrière-plan pendant le jeu");
             }
             ui.horizontal(|ui| { ui.label("Alimentation pendant le jeu"); egui::ComboBox::from_id_salt("gpower").width(260.0).selected_text(c.power.label()).show_ui(ui, |ui| for v in Power::ALL { changed |= ui.selectable_value(&mut c.power, v, v.label()).changed(); }); });
             if toggle(ui, &mut self.autostart, "Lancer RizBoost réduit à l'ouverture de session") && let Err(e) = sys::set_autostart(self.autostart) { self.autostart = !self.autostart; self.notice = Some((false, e)); }
         });
         if cfg!(windows) { card(ui, |ui| {
-            ui.label(strong("Programmes mis en mode éco", 17.0));
-            ui.label(RichText::new("Un par ligne. Laissez Discord et OBS hors de la liste pour ne pas dégrader la voix ou l'enregistrement.").color(MUTED));
-            if ui.add(egui::TextEdit::multiline(&mut self.eco_text).desired_rows(6).desired_width(360.0)).changed() { c.eco_list = self.eco_text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(); changed = true; }
+            ui.label(strong("Arrière-plan pendant le jeu", 17.0));
+            changed |= toggle(ui, &mut c.eco_all, "Calmer tous les programmes ouverts, pas seulement la liste");
+            ui.label(RichText::new("Un nom par ligne. La voix, l'enregistrement, les périphériques et les anti-cheats connus ne sont jamais ralentis.").color(MUTED));
+            ui.add_space(4.0);
+            let lines = |t: &str| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>();
+            ui.columns(2, |u| {
+                u[0].label("Toujours calmés");
+                if u[0].add(egui::TextEdit::multiline(&mut self.eco_text).desired_rows(7).desired_width(f32::INFINITY)).changed() { c.eco_list = lines(&self.eco_text); changed = true; }
+                u[1].label("Jamais calmés");
+                if u[1].add(egui::TextEdit::multiline(&mut self.keep_text).hint_text("exemple : mon-serveur.exe").desired_rows(7).desired_width(f32::INFINITY)).changed() { c.eco_keep = lines(&self.keep_text); changed = true; }
+            });
         }); }
         card(ui, |ui| {
             ui.label(strong("Mises à jour", 17.0));
@@ -591,19 +619,8 @@ impl App {
             if r.inner.0 { self.run_tweaks(ctx, Action::Apply, ids); }
             if r.inner.0 || r.inner.1 || r.should_close() { self.confirm_max = false; }
         }
-        if self.confirm_clean {
-            let list: Vec<_> = self.scan.iter().flatten().filter(|t| t.checked).filter(|t| t.size > 0).map(|t| (t.name, t.size, t.dirs.clone(), t.min_age_h, t.kind)).collect();
-            let r = egui::Modal::new(egui::Id::unique("clean")).frame(theme::dialog()).show(ctx, |ui| {
-                ui.set_width(420.0);
-                ui.label(strong("Supprimer définitivement ?", 18.0));
-                for t in &list { ui.label(format!("•  {} : {}", t.0, clean::human(t.1))); }
-                ui.label(RichText::new("Ces fichiers ne passent pas par la corbeille et ne pourront pas être récupérés.").color(MUTED));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| (ui.add(primary("Supprimer")).clicked(), ui.button("Annuler").clicked())).inner
-            });
-            if r.inner.0 { self.scanning = true; let l: Vec<_> = list.into_iter().map(|t| (t.4, t.2, t.3, t.1)).collect(); self.job(ctx, move || { let (a, b, e) = clean::run(l); Msg::Cleaned(a, b, e) }); }
-            if r.inner.0 || r.inner.1 || r.should_close() { self.confirm_clean = false; }
-        }
+        self.clean_dialog(ctx);
+        self.storage_dialog(ctx);
         if let Some((name, pids, bytes)) = self.confirm_close.clone() {
             let r = egui::Modal::new(egui::Id::unique("close")).frame(theme::dialog()).show(ctx, |ui| {
                 ui.set_width(420.0);

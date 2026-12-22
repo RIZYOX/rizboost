@@ -67,6 +67,10 @@ pub struct Config {
     pub timer: bool,
     pub eco_background: bool,
     pub eco_list: Vec<String>,
+    /// Mode maximum : tout l'arrière-plan passe en éco, pas seulement la liste.
+    pub eco_all: bool,
+    /// Programmes jamais ralentis, en plus de ceux que l'app connaît.
+    pub eco_keep: Vec<String>,
     pub auto_update: bool,
     /// Profils créés ou modifiés par l'utilisateur ; ils remplacent ceux fournis (même id).
     pub profiles: BTreeMap<String, Profile>,
@@ -83,6 +87,8 @@ impl Default for Config {
                 "steamwebhelper.exe", "EpicGamesLauncher.exe", "EpicWebHelper.exe", "GalaxyClient Helper.exe",
                 "OneDrive.exe", "Dropbox.exe", "GoogleDriveFS.exe", "ms-teams.exe", "PhoneExperienceHost.exe",
                 "SearchIndexer.exe", "Widgets.exe"].map(String::from).to_vec(),
+            eco_all: true,
+            eco_keep: vec![],
             auto_update: true,
             profiles: BTreeMap::new(),
         }

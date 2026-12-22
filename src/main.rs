@@ -4,6 +4,7 @@
 mod bench;
 mod clean;
 mod diag;
+mod disks;
 mod games;
 #[cfg(not(windows))] mod linux;
 mod session;
@@ -23,6 +24,8 @@ fn main() {
     match a.as_slice() {
         ["--helper", verb, ids] => std::process::exit(tweaks::helper(verb, ids)),
         ["--clean-machine"] => std::process::exit(clean::clean_machine()),
+        ["--clean-components"] => std::process::exit(sys::clean_components()),
+        ["--trim", letter] => std::process::exit(sys::trim(letter)),
         ["--version"] => return println!("RizBoost {}", env!("CARGO_PKG_VERSION")),
         ["--diag"] => return print_diag(),
         _ => {}
@@ -56,6 +59,7 @@ fn main() {
 fn print_diag() {
     for i in diag::run() { println!("[{:?}] {} - {}", i.level, i.title, i.detail); }
     for t in sys::TWEAKS { println!("[{}] {:?}", t.id, sys::status(t.id)); }
+    for d in sys::drives() { println!("[disque] {} {:?} {} {} : {} libres sur {}{}", d.letter(), d.media, d.model, d.label, clean::human(d.free), clean::human(d.total), if d.system { " (système)" } else { "" }); }
     for g in games::installed() {
         let exe = games::main_exe(&g.dir);
         println!("[jeu] {} ({:?}) anti-cheat: {:?}", g.name, exe.as_ref().and_then(|e| e.file_name()), exe.as_deref().and_then(games::anticheat_near));

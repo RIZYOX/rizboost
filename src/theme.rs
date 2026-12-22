@@ -1,21 +1,32 @@
 //! Style « verre dépoli ». Le fond est une image calculée au démarrage ; les
 //! cartes affichent la même image, floutée, exactement à leur place : on voit
-//! donc le décor à travers, comme derrière une vitre. Aucun coût par image.
+//! donc le décor à travers, comme derrière une vitre. Le décor glisse un peu avec
+//! la souris et les cartes s'éclairent sous elle : rien ne bouge quand elle s'arrête.
 use eframe::egui::{self, Align2, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2, Widget, epaint::{RectShape, Shadow}, pos2, vec2};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub const TEXT: Color32 = Color32::from_rgb(240, 243, 248);
 pub const MUTED: Color32 = Color32::from_rgb(186, 196, 212);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 194, 77);
 pub const GOOD: Color32 = Color32::from_rgb(110, 224, 168);
 pub const BAD: Color32 = Color32::from_rgb(255, 138, 122);
+pub const TEAL: Color32 = Color32::from_rgb(84, 212, 218);
+pub const BLUE: Color32 = Color32::from_rgb(132, 166, 255);
+pub const SAND: Color32 = Color32::from_rgb(226, 206, 160);
 const INK: Color32 = Color32::from_rgb(38, 26, 4);
+
+/// Mélange de deux couleurs opaques.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 { let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t.clamp(0.0, 1.0)) as u8; Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b())) }
+/// Du calme au critique, selon le remplissage.
+pub fn heat(f: f32) -> Color32 { if f > 0.9 { BAD } else if f > 0.75 { ACCENT } else { TEAL } }
 
 /// Blanc plus ou moins transparent.
 pub fn white(a: u8) -> Color32 { Color32::from_white_alpha(a) }
 
-struct Textures { back: TextureHandle, glass: TextureHandle, shine: TextureHandle, amber: TextureHandle }
+struct Textures { back: TextureHandle, glass: TextureHandle, shine: TextureHandle, amber: TextureHandle, spot: TextureHandle }
 static T: OnceLock<Textures> = OnceLock::new();
+/// Décalage du décor, en points.
+static SHIFT: Mutex<Vec2> = Mutex::new(Vec2::ZERO);
 
 const W: usize = 1120;
 const H: usize = 700;
@@ -79,7 +90,9 @@ pub fn init(ctx: &egui::Context) {
         let ramp = |f: &dyn Fn(f32) -> Color32| ColorImage::new([1, 64], (0..64).map(|i| f(i as f32 / 63.0)).collect());
         let shine = ramp(&|t| Color32::from_white_alpha((34.0 * (1.0 - t).powf(1.6) + 7.0) as u8));
         let amber = ramp(&|t| Color32::from_rgb(255, (212.0 - 44.0 * t) as u8, (112.0 - 62.0 * t) as u8));
-        Textures { back: ctx.load_texture("back", back, o), glass: ctx.load_texture("glass", glass, o), shine: ctx.load_texture("shine", shine, o), amber: ctx.load_texture("amber", amber, o) }
+        // Tache de lumière qui suit la souris.
+        let spot = ColorImage::new([64, 64], (0..64 * 64).map(|i| { let d = (vec2((i % 64) as f32, (i / 64) as f32) - vec2(31.5, 31.5)).length() / 31.0; Color32::from_white_alpha((34.0 * (1.0 - d).clamp(0.0, 1.0).powf(1.7)) as u8) }).collect());
+        Textures { spot: ctx.load_texture("spot", spot, o), back: ctx.load_texture("back", back, o), glass: ctx.load_texture("glass", glass, o), shine: ctx.load_texture("shine", shine, o), amber: ctx.load_texture("amber", amber, o) }
     });
     fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
@@ -132,15 +145,19 @@ pub fn strong(t: impl Into<String>, size: f32) -> RichText { RichText::new(t).fo
 
 /// Partie du décor visible derrière `r` : l'image couvre la fenêtre sans être déformée.
 fn uv(win: Rect, r: Rect) -> Rect {
-    let k = (win.width() / W as f32).max(win.height() / H as f32);
+    // Une marge de 5 % laisse le décor glisser sans montrer ses bords.
+    let k = (win.width() / W as f32).max(win.height() / H as f32) * 1.05;
     let size = vec2(W as f32 * k, H as f32 * k);
-    let o = win.center() - size / 2.0;
+    let o = win.center() - size / 2.0 + *SHIFT.lock().unwrap();
     let f = |p: Pos2| pos2((p.x - o.x) / size.x, (p.y - o.y) / size.y);
     Rect::from_min_max(f(r.min), f(r.max))
 }
 
 pub fn background(ui: &Ui) {
     let win = ui.ctx().viewport_rect();
+    let aim = ui.ctx().pointer_hover_pos().map_or(Vec2::ZERO, |p| (p - win.center()) / win.size() * -30.0);
+    let slide = |k: &str, v: f32| ui.ctx().animate_value_with_time(egui::Id::unique(("shift", k)), v, 0.5);
+    *SHIFT.lock().unwrap() = vec2(slide("x", aim.x), slide("y", aim.y));
     ui.painter().add(RectShape::filled(win, 0, Color32::WHITE).with_texture(T.get().unwrap().back.id(), uv(win, win)));
 }
 
@@ -160,13 +177,20 @@ pub fn plate(ctx: &egui::Context, r: Rect, radius: u8, edge: Color32) -> Shape {
         RectShape::stroke(r, radius, Stroke::new(1.0, edge), StrokeKind::Inside).into(),
     ])
 }
+/// Lumière sous la souris, à poser sur une plaque.
+pub fn spotlight(ctx: &egui::Context, r: Rect, radius: u8) -> Shape {
+    let Some(c) = ctx.pointer_hover_pos().filter(|p| r.contains(*p)) else { return Shape::Noop };
+    let f = |p: Pos2| (((p - c) / 520.0) + vec2(0.5, 0.5)).to_pos2();
+    Shape::Vec(vec![RectShape::filled(r, radius, Color32::WHITE).with_texture(T.get().unwrap().spot.id(), Rect::from_min_max(f(r.min), f(r.max))).into(), RectShape::stroke(r, radius, Stroke::new(1.0, white(34)), StrokeKind::Inside).into()])
+}
 pub const EDGE: Color32 = Color32::from_rgba_premultiplied(44, 44, 44, 44);
 
 pub fn card<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R { card_edge(ui, EDGE, f) }
 pub fn card_edge<R>(ui: &mut Ui, edge: Color32, f: impl FnOnce(&mut Ui) -> R) -> R {
     let slot = ui.painter().add(Shape::Noop);
     let r = egui::Frame::NONE.inner_margin(egui::Margin::symmetric(20, 16)).show(ui, |ui| { ui.set_width(ui.available_width()); f(ui) });
-    ui.painter().set(slot, glass(ui.ctx(), r.response.rect, 18, edge));
+    let b = r.response.rect;
+    ui.painter().set(slot, Shape::Vec(vec![glass(ui.ctx(), b, 18, edge), spotlight(ui.ctx(), b, 18)]));
     ui.add_space(6.0);
     r.inner
 }
@@ -241,13 +265,18 @@ pub fn ring(ui: &mut Ui, size: f32, part: f32, big: &str, small: &str, color: Co
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let part = ui.ctx().animate_value_with_time(ui.scope_id().with(("ring", small)), part.clamp(0.0, 1.0), 0.6);
     let rad = size / 2.0 - 7.0;
-    let arc = |f: f32| -> Vec<Pos2> { let n = (72.0 * f).ceil().max(2.0) as usize; (0..=n).map(|i| r.center() + rad * Vec2::angled(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * f * i as f32 / n as f32)).collect() };
     let p = ui.painter();
-    p.circle_stroke(r.center(), rad, Stroke::new(8.0, white(22)));
+    p.circle_stroke(r.center(), rad, Stroke::new(7.0, white(20)));
     if part > 0.004 {
-        let a = arc(part);
-        for e in [a[0], a[a.len() - 1]] { p.circle_filled(e, 4.0, color); }
-        p.line(a, Stroke::new(8.0, color));
+        // Dégradé le long de l'arc : un segment par couleur, entouré d'un halo.
+        let n = (90.0 * part).ceil().max(3.0) as usize;
+        let at = |i: usize| r.center() + rad * Vec2::angled(-std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * part * i as f32 / n as f32);
+        let tint = |i: usize| mix(mix(color, Color32::from_rgb(40, 60, 110), 0.45), color, i as f32 / n as f32);
+        for (w, a) in [(18.0, 0.06), (13.0, 0.10)] { p.line((0..=n).map(at).collect(), Stroke::new(w, color.gamma_multiply(a))); }
+        for i in 0..n { p.line_segment([at(i), at(i + 1)], Stroke::new(7.0, tint(i))); p.circle_filled(at(i + 1), 3.5, tint(i)); }
+        p.circle_filled(at(0), 3.5, tint(0));
+        p.circle_filled(at(n), 6.5, color.gamma_multiply(0.35));
+        p.circle_filled(at(n), 2.6, Color32::WHITE);
     }
     p.text(r.center() - vec2(0.0, size * 0.06), Align2::CENTER_CENTER, big, bold(size * if big.chars().count() > 5 { 0.17 } else { 0.2 }), TEXT);
     p.text(r.center() + vec2(0.0, size * 0.13), Align2::CENTER_CENTER, small, FontId::proportional(12.5), MUTED);
@@ -258,11 +287,59 @@ pub fn bar(ui: &mut Ui, part: f32, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
     ui.painter().rect_filled(r, 3, white(22));
     let w = (r.width() * part.clamp(0.0, 1.0)).max(6.0);
-    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(w, 6.0)), 3, color);
+    fill(ui.painter(), Rect::from_min_size(r.min, vec2(w, 6.0)), color);
+}
+
+/// Remplissage d'une barre : dégradé horizontal, du sombre au vif.
+fn fill(p: &Painter, r: Rect, color: Color32) {
+    let deep = mix(color, Color32::from_rgb(40, 60, 110), 0.45);
+    let (a, b) = (r.left() + 3.0, r.right() - 3.0);
+    if b - a < 3.0 { p.circle_filled(pos2(a, r.center().y), 3.0, color); return; }
+    p.circle_filled(pos2(a, r.center().y), 3.0, deep);
+    p.circle_filled(pos2(b, r.center().y), 3.0, color);
+    let mut m = egui::Mesh::default();
+    for (x, y, c) in [(a, r.top(), deep), (b, r.top(), color), (b, r.bottom(), color), (a, r.bottom(), deep)] { m.colored_vertex(pos2(x, y), c); }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(m);
+}
+
+/// Pastille colorée avec une icône.
+pub fn badge(ui: &mut Ui, i: Icon, color: Color32, size: f32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    let round = (size * 0.3) as u8;
+    p.add(Shadow { offset: [0, 3], blur: 10, spread: 0, color: color.gamma_multiply(0.18) }.as_shape(r, round));
+    p.rect_filled(r, round, color.gamma_multiply(0.20));
+    p.add(RectShape::filled(r, round, Color32::WHITE).with_texture(T.get().unwrap().shine.id(), FULL));
+    p.rect_stroke(r, round, Stroke::new(1.0, color.gamma_multiply(0.5)), StrokeKind::Inside);
+    icon(p, r.center(), i, color);
+}
+
+/// Choix exclusif, avec un curseur de verre qui glisse. Renvoie la case cliquée.
+pub fn segments(ui: &mut Ui, id: &str, names: &[&str], on: usize) -> Option<usize> {
+    let g: Vec<_> = names.iter().map(|n| ui.painter().layout_no_wrap((*n).into(), bold(14.0), Color32::PLACEHOLDER)).collect();
+    let w: Vec<f32> = g.iter().map(|g| g.size().x + 32.0).collect();
+    let (r, _) = ui.allocate_exact_size(vec2(w.iter().sum::<f32>() + 8.0, 40.0), Sense::hover());
+    ui.painter().rect(r, 13, Color32::from_black_alpha(70), Stroke::new(1.0, white(26)), StrokeKind::Inside);
+    let left = |i: usize| w[..i].iter().sum::<f32>() + 4.0;
+    let slide = |k: &str, v: f32| ui.ctx().animate_value_with_time(egui::Id::unique((id, k)), v, 0.16);
+    let pill = Rect::from_min_size(r.min + vec2(slide("x", left(on)), 4.0), vec2(slide("w", w[on]), 32.0));
+    ui.painter().rect(pill, 10, white(38), Stroke::new(1.0, white(70)), StrokeKind::Inside);
+    let mut hit = None;
+    for (i, g) in g.into_iter().enumerate() {
+        let b = Rect::from_min_size(r.min + vec2(left(i), 4.0), vec2(w[i], 32.0));
+        let resp = ui.interact(b, egui::Id::unique((id, i)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, i == on, names[i]));
+        ui.painter().galley(b.center() - g.size() / 2.0, g, if i == on || resp.hovered() { TEXT } else { MUTED });
+        focus(ui, &resp, b, 10);
+        if resp.clicked() { hit = Some(i); }
+    }
+    hit
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Icon { Home, Games, Fps, Ram, Disk, Diag, Bench, Myths, Options }
+pub enum Icon { Home, Games, Fps, Ram, Disk, Diag, Bench, Myths, Options, Trash, Folder, File, Globe, Chat, Layers, Code, Box, Alert, Windows, Usb }
 
 pub fn icon(p: &Painter, c: Pos2, i: Icon, color: Color32) {
     let s = Stroke::new(1.6, color);
@@ -278,6 +355,17 @@ pub fn icon(p: &Painter, c: Pos2, i: Icon, color: Color32) {
         Icon::Diag => line(&[(-8.5, 0.5), (-4.5, 0.5), (-2.0, -6.0), (1.5, 6.0), (4.0, 0.5), (8.5, 0.5)]),
         Icon::Bench => for (x, h) in [(-6.0, 5.0), (0.0, 13.0), (6.0, 9.0)] { line(&[(x, 6.5), (x, 6.5 - h)]); },
         Icon::Myths => { p.circle_stroke(c, 7.8, s); p.text(at(0.0, 0.0), Align2::CENTER_CENTER, "?", bold(12.0), color); }
+        Icon::Trash => { line(&[(-7.0, -5.0), (7.0, -5.0)]); line(&[(-2.5, -5.0), (-2.5, -7.5), (2.5, -7.5), (2.5, -5.0)]); line(&[(-5.2, -5.0), (-4.4, 7.5), (4.4, 7.5), (5.2, -5.0)]); }
+        Icon::Folder => line(&[(-8.0, 6.0), (-8.0, -6.0), (-2.5, -6.0), (-0.5, -3.5), (8.0, -3.5), (8.0, 6.0), (-8.0, 6.0)]),
+        Icon::File => { line(&[(-5.5, -7.5), (2.0, -7.5), (5.5, -4.0), (5.5, 7.5), (-5.5, 7.5), (-5.5, -7.5)]); line(&[(-2.5, 0.5), (2.5, 0.5)]); line(&[(-2.5, 3.5), (2.5, 3.5)]); }
+        Icon::Globe => { p.circle_stroke(c, 7.8, s); line(&[(-7.8, 0.0), (7.8, 0.0)]); line(&(0..=12).map(|k| { let a = std::f32::consts::TAU * k as f32 / 12.0; (3.6 * a.cos(), 7.8 * a.sin()) }).collect::<Vec<_>>()); }
+        Icon::Chat => { rect(-8.0, -7.0, 16.0, 11.5, 4); line(&[(-3.5, 4.5), (-3.5, 8.0), (0.5, 4.5)]); }
+        Icon::Layers => for y in [-3.0, 0.5, 4.0] { line(&[(-8.0, y), (0.0, y + 4.0), (8.0, y)]); if y < -2.0 { line(&[(-8.0, y), (0.0, y - 4.0), (8.0, y)]); } },
+        Icon::Code => { line(&[(-3.5, -5.0), (-8.5, 0.0), (-3.5, 5.0)]); line(&[(3.5, -5.0), (8.5, 0.0), (3.5, 5.0)]); }
+        Icon::Box => { line(&[(0.0, -8.0), (7.5, -4.0), (7.5, 4.0), (0.0, 8.0), (-7.5, 4.0), (-7.5, -4.0), (0.0, -8.0)]); line(&[(-7.5, -4.0), (0.0, 0.0), (7.5, -4.0)]); line(&[(0.0, 0.0), (0.0, 8.0)]); }
+        Icon::Alert => { line(&[(0.0, -7.5), (8.5, 7.0), (-8.5, 7.0), (0.0, -7.5)]); line(&[(0.0, -2.0), (0.0, 2.5)]); p.circle_filled(at(0.0, 4.8), 1.0, color); }
+        Icon::Windows => for (x, y) in [(-7.5, -7.5), (0.8, -7.5), (-7.5, 0.8), (0.8, 0.8)] { rect(x, y, 6.7, 6.7, 1); },
+        Icon::Usb => { rect(-4.5, -3.0, 9.0, 11.0, 2); rect(-2.8, -8.0, 5.6, 5.0, 0); }
         Icon::Options => for (y, x) in [(-5.0, 3.0), (0.0, -3.0), (5.0, 2.0)] { line(&[(-8.0, y), (8.0, y)]); p.circle_filled(at(x, y), 2.5, color); },
     }
 }
@@ -288,11 +376,20 @@ pub fn nav(ui: &mut Ui, on: bool, i: Icon, text: &str) -> bool {
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, text));
     let (t, h) = (ui.ctx().animate_bool(resp.id, on), ui.ctx().animate_bool(resp.id.with("h"), resp.hovered()));
     let p = ui.painter();
-    let a = (26.0 * t + 14.0 * h) as u8;
-    if a > 0 { p.rect(r, 12, white(a), Stroke::new(1.0, white((44.0 * t) as u8)), StrokeKind::Inside); }
+    if h > 0.0 { p.rect_filled(r, 12, white((14.0 * h * (1.0 - t)) as u8)); }
     let c = if on { ACCENT } else { TEXT.gamma_multiply(0.86) };
     icon(p, pos2(r.left() + 24.0, r.center().y), i, c);
     p.text(pos2(r.left() + 46.0, r.center().y), Align2::LEFT_CENTER, text, if on { bold(14.5) } else { FontId::proportional(14.5) }, if on { TEXT } else { c });
     focus(ui, &resp, r, 12);
     resp.clicked()
+}
+
+/// Curseur du menu : glisse d'une entrée à l'autre.
+pub fn nav_cursor(ui: &Ui, row: usize, step: f32) {
+    let y = ui.ctx().animate_value_with_time(egui::Id::unique("nav"), row as f32, 0.18) * step;
+    let r = Rect::from_min_size(ui.cursor().min + vec2(0.0, y), vec2(ui.available_width(), 40.0));
+    let p = ui.painter();
+    p.rect(r, 12, white(26), Stroke::new(1.0, white(48)), StrokeKind::Inside);
+    p.add(RectShape::filled(r, 12, Color32::WHITE).with_texture(T.get().unwrap().shine.id(), FULL));
+    p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 11.0), vec2(3.0, 18.0)), 2, ACCENT);
 }

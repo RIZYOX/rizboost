@@ -18,11 +18,34 @@ pub struct Shared {
 
 /// Trace sur disque : si l'app est tuée en pleine session, on répare au démarrage suivant.
 #[derive(Default, Serialize, Deserialize)]
-struct Journal { before: Option<Plan>, during: Option<Plan> }
+#[serde(default)]
+struct Journal { before: Option<Plan>, during: Option<Plan>, eco: Vec<sys::Eco> }
 
 fn journal() -> std::path::PathBuf { store::user_dir().join("session.json") }
 
-struct Running { pid: Option<u32>, plan: Option<Plan>, set: Option<Plan>, timer: bool, eco: Vec<sys::Eco>, tuned: Option<sys::Tuned> }
+struct Running { pid: Option<u32>, plan: Option<Plan>, set: Option<Plan>, timer: bool, /** l'arrière-plan est géré pendant cette session */ calm: bool, eco: Vec<sys::Eco>, tuned: Option<sys::Tuned>, seen: Instant }
+impl Running {
+    fn save(&self) -> bool { store::save(&journal(), &Journal { before: self.plan.clone(), during: self.set.clone(), eco: self.eco.clone() }).is_ok() }
+    /// Met en éco ce qui ne l'est pas encore. Renvoie le nombre d'ajouts.
+    fn calm_down(&mut self, cfg: &Config) -> usize {
+        let games = games::all(cfg);
+        let new = sys::eco_on(&cfg.eco_list, cfg.eco_all, |n| never_slow(n) || cfg.eco_keep.iter().any(|k| k.eq_ignore_ascii_case(n)) || games.iter().any(|g| g.protected && g.matches(n)), self.pid.unwrap_or(0));
+        let n = new.len();
+        self.eco.extend(new);
+        if n > 0 { self.save(); }
+        n
+    }
+}
+
+/// Voix, enregistrement, périphériques, affichage par-dessus le jeu, anti-cheats : les ralentir se verrait.
+fn never_slow(exe: &str) -> bool {
+    const KEEP: &[&str] = &["discord", "ts3client", "teamspeak", "mumble", "obs", "streamlabs", "medal", "action", "voicemeeter", "voicemod", "nvidia broadcast", "steelseries", "sonar", "wavelink", "goxlr",
+        "steam.exe", "gameoverlayui", "rtss", "msiafterburner", "hwinfo", "capframex", "presentmon", "fpsmonitor", "nvcontainer", "nvsphelper", "nvidia", "radeon", "amdrsserv", "amdow",
+        "lghub", "logi", "razer", "rzsynapse", "icue", "corsair", "wooting", "synapse", "armoury", "dts", "nahimic", "realtek", "ravcpl", "rtkauduservice", "asio", "equalizer", "parsec", "sunshine", "moonlight", "vban",
+        "easyanticheat", "beservice", "vgtray", "vgc", "faceit", "eaanticheat", "crosshair", "lossless", "xboxgamebar", "gamebar", "autohotkey", "rewasd", "ds4windows", "joytokey", "steamvr", "vrserver", "vrcompositor", "ovrserver", "virtualdesktop"];
+    let n = exe.to_lowercase();
+    KEEP.iter().any(|k| n.starts_with(k))
+}
 
 pub struct Engine { pub shared: Arc<Mutex<Shared>>, stop: Arc<AtomicBool>, thread: Option<thread::JoinHandle<()>> }
 
@@ -50,6 +73,7 @@ impl Engine {
 
 fn recover(s: &Mutex<Shared>) {
     let j: Journal = store::load(&journal());
+    if !j.eco.is_empty() { sys::eco_off(j.eco); log(s, "Programmes d'arrière-plan remis à pleine vitesse après un arrêt brutal"); }
     if let (Some(before), Some(during)) = (j.before, j.during) {
         // Si l'utilisateur a changé de plan entre-temps, on garde son choix.
         if sys::active_plan().is_some_and(|p| p == during) && sys::set_plan(before) { log(s, "Mode d'alimentation d'origine rétabli après un arrêt brutal"); }
@@ -70,7 +94,11 @@ fn tick(cfg: &Mutex<Config>, s: &Mutex<Shared>, run: &mut Option<Running>) -> bo
     let procs = sys::processes();
     if let Some(r) = run {
         let keep = match r.pid { Some(p) => cfg.auto_session && procs.iter().any(|x| x.0 == p), None => manual };
-        if keep { return false; }
+        if keep {
+            // Un programme lancé pendant la partie est calmé à son tour.
+            if r.calm && r.seen.elapsed() > Duration::from_secs(20) { r.seen = Instant::now(); r.calm_down(&cfg); }
+            return false;
+        }
         end(run.take().unwrap(), s);
         return true;
     }
@@ -89,20 +117,17 @@ fn tick(cfg: &Mutex<Config>, s: &Mutex<Shared>, run: &mut Option<Running>) -> bo
 
 fn begin(pid: Option<u32>, p: &Profile, cfg: &Config, s: &Mutex<Shared>) -> Running {
     let mut notes = vec![];
-    let mut r = Running { pid, plan: None, set: None, timer: false, eco: vec![], tuned: None };
+    let mut r = Running { pid, plan: None, set: None, timer: false, calm: false, eco: vec![], tuned: None, seen: Instant::now() };
 
     if let Some(want) = sys::wanted_plan(p.power.unwrap_or(cfg.power)) {
-        let before = sys::active_plan();
-        let j = Journal { before: before.clone(), during: Some(want.clone()) };
-        if store::save(&journal(), &j).is_ok() && sys::set_plan(want.clone()) {
-            notes.push(format!("Alimentation : {}", sys::plan_name(want.clone()).unwrap_or_default()));
-            (r.plan, r.set) = (before, Some(want));
-        }
+        (r.plan, r.set) = (sys::active_plan(), Some(want.clone()));
+        if r.save() && sys::set_plan(want.clone()) { notes.push(format!("Alimentation : {}", sys::plan_name(want).unwrap_or_default())); } else { (r.plan, r.set) = (None, None); }
     }
     if cfg.timer && p.timer && sys::timer_is_global() && sys::timer_on() { r.timer = true; notes.push("Minuterie système : 0,5 ms".into()); }
     if cfg.eco_background && p.eco {
-        r.eco = sys::eco_on(&cfg.eco_list, pid.unwrap_or(0));
-        if !r.eco.is_empty() { notes.push(format!("{} processus d'arrière-plan en mode éco", r.eco.len())); }
+        r.calm = true;
+        let n = r.calm_down(cfg);
+        if n > 0 { notes.push(format!("{n} processus d'arrière-plan calmés")); }
     }
     if let Some(pid) = pid {
         let path = sys::process_path(pid);
@@ -135,4 +160,15 @@ fn end(r: Running, s: &Mutex<Shared>) {
     let _ = std::fs::remove_file(journal());
     let a = s.lock().unwrap().active.take();
     if let Some(a) = a { log(s, format!("Fin de session : {} ({} min), réglages d'origine rétablis", a.game, a.since.elapsed().as_secs() / 60)); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn voix_et_peripheriques_proteges() {
+        for n in ["Discord.exe", "obs64.exe", "Steam.exe", "RTSS.exe", "LGHUB_agent.exe", "vgtray.exe"] { assert!(never_slow(n), "{n}"); }
+        for n in ["brave.exe", "OneDrive.exe", "javaw.exe", "steamwebhelper.exe"] { assert!(!never_slow(n), "{n}"); }
+    }
+    /// Un ancien fichier de session, sans liste éco, reste lisible.
+    #[test] fn ancien_journal() { let j: Journal = serde_json::from_str("{\"before\":null,\"during\":null}").unwrap(); assert!(j.eco.is_empty()); }
 }

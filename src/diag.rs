@@ -4,6 +4,23 @@ pub enum Level { Warn, Info, Ok }
 
 pub struct Item { pub level: Level, pub title: String, pub detail: String, /** (texte du bouton, cible) */ pub link: Option<(&'static str, &'static str)> }
 
+/// Disques : place restante, jeux sur un disque lent.
+fn disks() -> Vec<Item> {
+    use crate::{clean::human, disks::{Media, drive_of}};
+    let d = crate::sys::drives();
+    let games = crate::games::installed();
+    let mut v = vec![];
+    for x in d.iter().filter(|x| !x.removable()) {
+        let here: Vec<_> = games.iter().filter(|g| drive_of(&d, &g.dir).is_some_and(|y| y.root == x.root)).map(|g| g.name.clone()).collect();
+        let t = format!("{} ({}) : {} libres sur {}", x.letter(), x.media.label(), human(x.free), human(x.total));
+        // Sous 10 %, un SSD ralentit et Windows manque de place pour travailler.
+        if x.used() > 0.9 { v.push(item(Level::Warn, t, "Presque plein. Libérez de la place dans l'onglet Stockage : sous 10 % libres, un disque ralentit.")); }
+        else if x.media == Media::Hdd && !here.is_empty() { v.push(item(Level::Warn, t, format!("Jeu{} sur un disque dur : {}. Chargements longs et saccades dans les mondes ouverts. Dans Steam, clic droit sur le jeu, Propriétés, Fichiers installés, Déplacer vers un SSD.", if here.len() > 1 { "x" } else { "" }, here.join(", ")))); }
+        else { v.push(item(Level::Ok, t, if x.media == Media::Hdd { "Bien pour les vidéos, les sauvegardes et les archives. Gardez les jeux sur un SSD." } else { "Assez de place, et assez rapide pour les jeux." })); }
+    }
+    v
+}
+
 fn item(level: Level, title: impl Into<String>, detail: impl Into<String>) -> Item { Item { level, title: title.into(), detail: detail.into(), link: None } }
 
 #[cfg(windows)]
@@ -48,6 +65,9 @@ pub fn run() -> Vec<Item> {
     i.link = Some(("Sécurité Windows", "windowsdefender://coreisolation"));
     v.push(i);
 
+    v.extend(disks());
+    if !trim_enabled() { v.push(item(Warn, "TRIM désactivé", "Vos SSD ralentiront avec le temps. Dans un terminal administrateur : fsutil behavior set DisableDeleteNotify 0")); }
+
     let h = hags();
     v.push(item(Info, "Planification GPU matérielle", match (h.supported, h.enabled) { (false, _) => "Non proposée par ce pilote ou cette carte.", (_, true) => "Active.", _ => "Disponible mais inactive." }));
     if let Some(p) = active_plan() { v.push(item(Info, format!("Alimentation : {}", plan_name(p).unwrap_or_default()), "Plan actif en ce moment.")); }
@@ -74,6 +94,7 @@ pub fn run() -> Vec<Item> {
     for (cmd, why) in [("gamemoderun", "GameMode règle le processeur et les split locks pendant une partie."), ("mangohud", "MangoHud affiche et enregistre les temps d'image, lisibles dans l'onglet Mesurer."), ("powerprofilesctl", "Sans power-profiles-daemon, RizBoost ne peut pas changer le profil d'énergie pendant une partie.")] {
         v.push(if has(cmd) { item(Ok, format!("{cmd} installé"), why) } else { item(Warn, format!("{cmd} absent"), why) });
     }
+    v.extend(disks());
     if let Some(m) = sysctl("vm.max_map_count").filter(|m| *m < 1_048_576) { v.push(item(Warn, format!("vm.max_map_count = {m}"), "Trop bas pour certains jeux sous Proton. À corriger dans l'onglet FPS.")); }
     v.sort_by_key(|i| i.level);
     v

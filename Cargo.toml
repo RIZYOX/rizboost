@@ -1,6 +1,6 @@
 [package]
 name = "rizboost"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Optimiseur PC pour le jeu, Windows et Linux, avec profils par jeu"
 license = "MIT"
@@ -23,6 +23,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Power", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_System_LibraryLoader",
   "Win32_System_SystemServices", "Win32_System_Console",
   "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Wdk_Graphics_Direct3D", "Win32_System_ProcessStatus", "Win32_Storage_FileSystem", "Win32_Graphics_Dwm",
+  "Win32_UI_Accessibility", "Win32_System_RemoteDesktop", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Ioctl",
 ] }
 
 [build-dependencies]

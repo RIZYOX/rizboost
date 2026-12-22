@@ -96,7 +96,28 @@ pub fn anticheat_near(exe: &Path) -> Option<&'static str> {
     None
 }
 
-pub struct Installed { pub name: String, pub steam: Option<u32>, pub dir: PathBuf }
+pub struct Installed {
+    pub name: String, pub steam: Option<u32>, pub dir: PathBuf,
+    /// Laissé sur un disque par une ancienne installation du lanceur Epic.
+    pub orphan: bool,
+}
+
+/// Jeux Epic encore présents sous un dossier : Epic laisse un `.egstore` dans chacun.
+#[cfg(any(windows, test))]
+fn epic_left(root: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    for e in fs::read_dir(root).into_iter().flatten().flatten() {
+        if !e.file_type().is_ok_and(|t| t.is_dir()) || e.file_name().to_string_lossy().starts_with(['$', '.']) { continue; }
+        let p = e.path();
+        if p.join(".egstore").is_dir() { out.push(p); } else if depth > 0 { epic_left(&p, depth - 1, out); }
+    }
+}
+/// Nom d'un jeu d'après son dossier, avec les espaces du profil connu s'il y en a un.
+#[cfg(any(windows, test))]
+fn folder_name(dir: &Path) -> String {
+    let n = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    builtin().iter().find(|p| key(&p.name) == key(&n)).map_or(n, |p| p.name.clone())
+}
 
 /// Valeur d'une clé dans un fichier texte Valve (`"clé"  "valeur"`).
 fn vdf<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> + 'a {
@@ -106,30 +127,41 @@ fn vdf<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> + 'a {
     })
 }
 
+/// Bibliothèques Steam de tous les disques.
+pub fn steam_libraries() -> Vec<PathBuf> {
+    let Some(steam) = crate::sys::steam_dir() else { return vec![] };
+    let mut libs: Vec<PathBuf> = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).map(|t| vdf(&t, "path").map(PathBuf::from).collect()).unwrap_or_default();
+    if libs.is_empty() { libs.push(steam); }
+    libs
+}
+
 pub fn installed() -> Vec<Installed> {
     let mut out = vec![];
-    if let Some(steam) = crate::sys::steam_dir() {
-        let mut libs: Vec<PathBuf> = fs::read_to_string(steam.join("steamapps/libraryfolders.vdf")).map(|t| vdf(&t, "path").map(PathBuf::from).collect()).unwrap_or_default();
-        if libs.is_empty() { libs.push(steam); }
-        for lib in libs {
-            for e in fs::read_dir(lib.join("steamapps")).into_iter().flatten().flatten() {
-                let n = e.file_name().to_string_lossy().to_string();
-                if !n.starts_with("appmanifest_") { continue; }
-                let Ok(t) = fs::read_to_string(e.path()) else { continue };
-                let one = |k| vdf(&t, k).next();
-                let (Some(id), Some(name), Some(dir)) = (one("appid").and_then(|s| s.parse().ok()), one("name"), one("installdir")) else { continue };
-                // Redistribuables, SteamVR, Proton et environnements ne sont pas des jeux.
-                if id == 228980 || id == 250820 || name.starts_with("Proton ") || name.starts_with("Steam Linux Runtime") { continue; }
-                out.push(Installed { name: name.trim().into(), steam: Some(id), dir: lib.join("steamapps/common").join(dir) });
-            }
+    for lib in steam_libraries() {
+        for e in fs::read_dir(lib.join("steamapps")).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if !n.starts_with("appmanifest_") { continue; }
+            let Ok(t) = fs::read_to_string(e.path()) else { continue };
+            let one = |k| vdf(&t, k).next();
+            let (Some(id), Some(name), Some(dir)) = (one("appid").and_then(|s| s.parse().ok()), one("name"), one("installdir")) else { continue };
+            // Redistribuables, SteamVR, Proton et environnements ne sont pas des jeux.
+            if id == 228980 || id == 250820 || name.starts_with("Proton ") || name.starts_with("Steam Linux Runtime") { continue; }
+            out.push(Installed { name: name.trim().into(), steam: Some(id), dir: lib.join("steamapps/common").join(dir), orphan: false });
         }
     }
     #[cfg(windows)]
     if let Some(pd) = std::env::var_os("ProgramData") {
         for e in fs::read_dir(PathBuf::from(pd).join("Epic/EpicGamesLauncher/Data/Manifests")).into_iter().flatten().flatten() {
             let Some(j) = fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else { continue };
-            if let (Some(n), Some(d)) = (j["DisplayName"].as_str(), j["InstallLocation"].as_str()) { out.push(Installed { name: n.into(), steam: None, dir: d.into() }); }
+            if let (Some(n), Some(d)) = (j["DisplayName"].as_str(), j["InstallLocation"].as_str()) { out.push(Installed { name: n.into(), steam: None, dir: d.into(), orphan: false }); }
         }
+        // Lanceur désinstallé ou Windows réinstallé : les jeux restent, plus personne ne les liste.
+        let mut left = vec![];
+        for d in crate::sys::drives().iter().filter(|d| !d.removable()) { epic_left(&d.root, 1, &mut left); }
+        if let Some(pf) = std::env::var_os("ProgramFiles") { epic_left(&PathBuf::from(pf).join("Epic Games"), 0, &mut left); }
+        let low = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        left.retain(|p| !out.iter().any(|g| low(&g.dir) == low(p)));
+        out.extend(left.into_iter().map(|dir| Installed { name: folder_name(&dir), steam: None, dir, orphan: true }));
     }
     out.sort_by_key(|g| g.name.to_lowercase());
     out
@@ -161,6 +193,16 @@ pub fn slug(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn retrouve_les_jeux_epic() {
+        let d = std::env::temp_dir().join(format!("rizboost-epic-{}", std::process::id()));
+        fs::create_dir_all(d.join("EPIC GAME/rocketleague/.egstore")).unwrap();
+        fs::create_dir_all(d.join("Photos/vacances")).unwrap();
+        let mut v = vec![];
+        epic_left(&d, 1, &mut v);
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(v, [d.join("EPIC GAME").join("rocketleague")]);
+        assert_eq!(folder_name(&v[0]), "Rocket League");
+    }
     #[test] fn profils_integres_valides() {
         let mut ids = std::collections::HashSet::new();
         for p in builtin() {

@@ -18,17 +18,23 @@ L'exécutable n'est pas signé : Windows peut afficher « Windows a protégé vo
 **Profils par jeu.** 47 jeux inclus, et vous pouvez ajouter les vôtres. Quand un jeu démarre, RizBoost :
 
 - choisit le plan d'alimentation adapté au processeur (les Ryzen X3D à deux puces gardent le plan Équilibré) ;
-- passe les navigateurs et lanceurs en mode éco ;
+- met au ralenti les programmes ouverts en arrière-plan : mode éco du processeur, priorité basse, mémoire cédée en premier. La voix, l'enregistrement, les périphériques et les anti-cheats connus sont épargnés. Le niveau Équilibré se limite aux navigateurs et aux lanceurs ;
 - augmente la priorité du jeu, s'il n'a pas d'anti-cheat ;
 - impose la carte graphique dédiée sur les PC qui en ont deux.
 
-L'alimentation, le mode éco et la priorité reviennent comme avant à la fermeture du jeu. Le choix de la carte graphique reste, et se retire dans l'onglet FPS.
+L'alimentation, l'arrière-plan et la priorité reviennent comme avant à la fermeture du jeu. Le choix de la carte graphique reste, et se retire dans l'onglet FPS.
 
 **FPS.** Des réglages Windows ou Linux, tous annulables : la valeur d'origine est sauvegardée avant chaque changement. Chaque réglage indique si son effet est établi, dépend de la configuration, ou n'est pas prouvé.
 
 **Mémoire.** Les programmes les plus gourmands, à fermer proprement depuis l'app, et ceux qui se lancent avec Windows, à couper d'un clic.
 
-**Stockage.** Fichiers temporaires, rapports de plantage, restes de Windows Update, caches des navigateurs et des shaders, corbeille. Rien n'est supprimé sans confirmation.
+**Stockage.** Tous les disques, avec leur type (NVMe, SSD, disque dur, USB).
+
+- *Nettoyer* : fichiers temporaires, rapports de plantage, caches, corbeilles, restes de Windows. Chaque ligne se déplie pour voir d'où viennent les fichiers, les ouvrir et choisir ce qu'on garde. Rien n'est supprimé sans confirmation.
+- *Ce qui prend la place* : la carte de chaque disque, dossier par dossier, et ses plus gros fichiers.
+- *Jeux* : taille de chaque jeu, jeux restés après la désinstallation d'Epic, compression Windows réversible. Elle n'est pas proposée pour les jeux avec anti-cheat ou DirectStorage.
+
+![Carte d'un disque](docs/stockage.png)
 
 **Diagnostic.** Écran bloqué à 60 Hz, RAM sans EXPO / XMP, barrette seule : ce qui coûte le plus d'images par seconde se règle souvent hors de Windows.
 
@@ -54,6 +60,10 @@ Les réglages système passent par `pkexec`. Le profil d'énergie demande `power
 
 - [PC-Tuning](https://github.com/valleyofdoom/PC-Tuning) : minuterie, Mode Jeu, fichier d'échange, méthode de mesure
 - [CachyOS-Settings](https://github.com/CachyOS/CachyOS-Settings) et [son wiki](https://wiki.cachyos.org/configuration/general_system_tweaks/) : sysctl, ntsync, split locks
+- [EcoQoS](https://devblogs.microsoft.com/performance-diagnostics/introducing-ecoqos/), Microsoft : mode éco des programmes
+- [CompactGUI](https://github.com/IridiumIO/CompactGUI) : compression des jeux et ses limites
+- [WinUtil](https://github.com/ChrisTitusTech/winutil) : réglages d'arrière-plan de Windows
+- [Nettoyage de WinSxS](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder), Microsoft
 - [GameMode](https://github.com/FeralInteractive/gamemode)
 - [Process Lasso et les anti-cheats](https://bitsum.com/apps/process-lasso/docs/help/anti-cheat/)
 - [Coût de l'intégrité de la mémoire](https://www.tomshardware.com/uk/news/windows-vbs-harms-performance-rtx-4090), Tom's Hardware

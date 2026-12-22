@@ -31,6 +31,16 @@ pub enum Status {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action { Apply, Revert }
 
+/// Rayon où ranger un réglage dans l'onglet FPS.
+pub fn section(id: &str) -> &'static str {
+    match id {
+        "background_apps" | "browser_background" | "widgets_off" | "silent_apps" | "telemetry_min" | "delivery_opt" => "Arrière-plan",
+        "last_access" | "hibernation_off" | "timer_global" | "mmcss" => "Système et disques",
+        i if cfg!(windows) || i.is_empty() => "Jeu et affichage",
+        _ => "Noyau",
+    }
+}
+
 pub fn find(id: &str) -> Option<Tweak> { crate::sys::TWEAKS.iter().copied().find(|t| t.id == id) }
 
 /// Applique une liste de réglages. Ceux qui touchent la machine passent
@@ -44,7 +54,7 @@ pub fn run(action: Action, ids: &[&str]) -> Result<(), String> {
     if !admin.is_empty() {
         let list = admin.iter().map(|t| t.id).collect::<Vec<_>>().join(",");
         let verb = if action == Action::Apply { "apply" } else { "revert" };
-        if let Err(e) = crate::sys::run_elevated(&["--helper", verb, &list]) { errors.push(e); }
+        if let Err(e) = crate::sys::run_elevated(&["--helper", verb, &list], 5) { errors.push(e); }
         else {
             // Le code de sortie ne suffit pas : on relit l'état réel.
             for t in admin {

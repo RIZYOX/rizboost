@@ -1,5 +1,6 @@
 //! Partie Windows : registre, alimentation, minuterie, processus, diagnostic matériel.
-use crate::{store::{Backup, Power, Saved}, tweaks::{Evidence::*, Status, Tweak}};
+use crate::{disks::{Drive, Media}, store::{Backup, Power, Saved}, tweaks::{Evidence::*, Status, Tweak}};
+use serde::{Deserialize, Serialize};
 use std::{ffi::c_void, io, mem::{size_of, zeroed}, path::{Path, PathBuf}, ptr::{null, null_mut}};
 use windows_sys::{
     Wdk::Graphics::Direct3D::*,
@@ -7,7 +8,7 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{Diagnostics::ToolHelp::*, LibraryLoader::*, Power::*, SystemInformation::*, Threading::*},
-        UI::{Shell::*, WindowsAndMessaging::*},
+        UI::{Accessibility::STICKYKEYS, Shell::*, WindowsAndMessaging::*},
     },
     core::GUID,
 };
@@ -32,12 +33,43 @@ pub const TWEAKS: &[Tweak] = &[
         desc: "Permet à RizBoost de donner une minuterie de 0,5 ms aux jeux pendant une session. Régularise certains limiteurs d'images, contre un peu plus de travail processeur. Windows 11." },
     Tweak { id: "delivery_opt", name: "Pas de partage de mises à jour (P2P)", recommended: false, admin: true, reboot: false, evidence: Situational,
         desc: "Windows Update n'envoie plus de données à d'autres PC. Utile si votre débit montant est faible. Windows affichera « géré par votre organisation » sur cette option." },
+    Tweak { id: "sticky_keys", name: "Pas de fenêtre « touches rémanentes » en jeu", recommended: true, admin: false, reboot: false, evidence: Proven,
+        desc: "Appuyer cinq fois sur Maj n'ouvre plus de fenêtre qui vous sort de la partie." },
+    Tweak { id: "silent_apps", name: "Pas d'applications installées en douce", recommended: true, admin: false, reboot: false, evidence: Situational,
+        desc: "Windows n'installe plus d'applications suggérées et n'affiche plus de publicités dans le menu Démarrer." },
+    Tweak { id: "browser_background", name: "Navigateurs vraiment fermés", recommended: false, admin: true, reboot: false, evidence: Situational,
+        desc: "Brave, Chrome et Edge ne restent plus en mémoire après leur fermeture. Leurs notifications s'arrêtent avec eux. Ils afficheront « géré par votre organisation »." },
+    Tweak { id: "widgets_off", name: "Couper les widgets de Windows 11", recommended: false, admin: true, reboot: true, evidence: Situational,
+        desc: "Libère la mémoire prise par le panneau météo et actualités, même quand il est fermé." },
+    Tweak { id: "background_apps", name: "Pas d'applications du Store en arrière-plan", recommended: false, admin: true, reboot: true, evidence: Situational,
+        desc: "Elles ne tournent plus que lorsqu'elles sont ouvertes. Les notifications de WhatsApp, Courrier ou de l'horloge peuvent ne plus arriver." },
+    Tweak { id: "telemetry_min", name: "Télémétrie au minimum", recommended: false, admin: true, reboot: true, evidence: Situational,
+        desc: "Seules les données obligatoires partent chez Microsoft et le service qui les collecte ne démarre plus. Moins d'activité disque, utile surtout avec un disque dur." },
+    Tweak { id: "last_access", name: "Ne pas noter la date de lecture des fichiers", recommended: false, admin: true, reboot: true, evidence: Situational,
+        desc: "Évite une petite écriture à chaque fichier lu. Conseillé par Microsoft pour la vitesse des dossiers, surtout utile sur un disque dur." },
+    Tweak { id: "hibernation_off", name: "Couper l'hibernation et le démarrage rapide", recommended: false, admin: true, reboot: false, evidence: Proven,
+        desc: "Supprime un fichier caché de plusieurs gigaoctets sur C: et chaque démarrage repart de zéro. L'allumage prend quelques secondes de plus. À éviter sur un PC portable." },
+    Tweak { id: "mpo_off", name: "Couper les plans d'affichage superposés (MPO)", recommended: false, admin: true, reboot: true, evidence: Weak,
+        desc: "Seulement si vous voyez des scintillements ou des saccades avec deux écrans de fréquences différentes. Sinon, laissez Windows faire." },
     Tweak { id: "mmcss", name: "Réserve multimédia et limite réseau", recommended: false, admin: true, reboot: true, evidence: Weak,
         desc: "SystemResponsiveness à 10 et limite réseau multimédia levée. Très répandu, mais aucun gain d'images par seconde solide n'a été publié." },
 ];
 
+/// Bits de l'interface d'accessibilité : le raccourci « cinq fois Maj ».
+const STICKY: &str = r"HKCU\Control Panel\Accessibility\StickyKeys";
+const STICKY_HOTKEY: u32 = 4;
+
 #[derive(Clone, Copy, PartialEq)]
-enum Val { Dw(u32), Sz(&'static str) }
+enum Val {
+    Dw(u32), Sz(&'static str),
+    /// Écrit la valeur, mais une valeur plus basse convient déjà.
+    AtMost(u32),
+    /// Écrit la valeur, mais tout nombre impair convient déjà.
+    Odd(u32),
+    /// Texte contenant un nombre : seul ce bit est retiré.
+    NoBit(u32, u32),
+}
+fn parse_u32(raw: &(u32, Vec<u8>)) -> Option<u32> { as_string(raw).trim().parse().ok() }
 
 enum Op {
     /// `absent_ok` : l'absence de la valeur équivaut déjà au réglage voulu.
@@ -66,6 +98,20 @@ fn ops(id: &str) -> Vec<Op> {
         "hags" => vec![dw(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 2)],
         "timer_global" => vec![dw(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests", 1)],
         "delivery_opt" => vec![dw(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 0)],
+        "sticky_keys" => vec![Op::Reg { path: STICKY, name: "Flags", val: Val::NoBit(510, STICKY_HOTKEY), absent_ok: false }],
+        "silent_apps" => ["SilentInstalledAppsEnabled", "SubscribedContent-338388Enabled", "SubscribedContent-338389Enabled"].map(|n| dw(r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", n, 0)).into(),
+        "browser_background" => vec![
+            dw(r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "StartupBoostEnabled", 0), dw(r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "BackgroundModeEnabled", 0),
+            dw(r"HKLM\SOFTWARE\Policies\Google\Chrome", "BackgroundModeEnabled", 0), dw(r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave", "BackgroundModeEnabled", 0)],
+        "widgets_off" => vec![dw(r"HKLM\SOFTWARE\Policies\Microsoft\Dsh", "AllowNewsAndInterests", 0)],
+        "background_apps" => vec![dw(r"HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy", "LetAppsRunInBackground", 2)],
+        "telemetry_min" => vec![
+            Op::Reg { path: r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", name: "AllowTelemetry", val: Val::AtMost(1), absent_ok: false },
+            // Absent : le service a été retiré de ce Windows.
+            Op::Reg { path: r"HKLM\SYSTEM\CurrentControlSet\Services\DiagTrack", name: "Start", val: Val::Dw(4), absent_ok: true }],
+        "last_access" => vec![Op::Reg { path: r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem", name: "NtfsDisableLastAccessUpdate", val: Val::Odd(0x8000_0001), absent_ok: false }],
+        "hibernation_off" => vec![dw(r"HKLM\SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled", 0)],
+        "mpo_off" => vec![dw(r"HKLM\SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode", 5), dw(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "DisableOverlays", 1)],
         "mmcss" => vec![dw(MM, "SystemResponsiveness", 10), dw(MM, "NetworkThrottlingIndex", u32::MAX)],
         _ => vec![],
     }
@@ -104,8 +150,9 @@ fn as_string(raw: &(u32, Vec<u8>)) -> String {
     String::from_utf16_lossy(&w).trim_end_matches('\0').to_string()
 }
 fn read_dword(path: &str, name: &str) -> Option<u32> {
-    read_raw(path, name).filter(|r| r.0 == 4 && r.1.len() == 4).map(|r| u32::from_le_bytes([r.1[0], r.1[1], r.1[2], r.1[3]]))
+    read_raw(path, name).filter(|r| r.0 == 4).and_then(|r| as_dword(&r))
 }
+fn as_dword(r: &(u32, Vec<u8>)) -> Option<u32> { Some(u32::from_le_bytes(r.1.get(..4)?.try_into().ok()?)) }
 fn read_string(path: &str, name: &str) -> Option<String> { read_raw(path, name).map(|r| as_string(&r)) }
 
 pub(crate) fn dx_get(list: &str, key: &str) -> Option<String> {
@@ -130,6 +177,9 @@ impl Op {
                 (None, _) => *absent_ok,
                 (Some(r), Val::Dw(v)) => r == dword(*v),
                 (Some(r), Val::Sz(s)) => as_string(&r) == *s,
+                (Some(r), Val::AtMost(v)) => r.0 == 4 && as_dword(&r).is_some_and(|x| x <= *v),
+                (Some(r), Val::Odd(_)) => as_dword(&r).is_some_and(|x| x & 1 == 1),
+                (Some(r), Val::NoBit(_, bit)) => parse_u32(&r).is_some_and(|x| x & bit == 0),
             },
             Op::Dx { key, val } => read_string(p, n).and_then(|s| dx_get(&s, key)).as_deref() == Some(val),
         }
@@ -137,7 +187,8 @@ impl Op {
     fn set(&self) -> io::Result<()> {
         let (p, n) = self.target();
         let raw = match self {
-            Op::Reg { val: Val::Dw(v), .. } => dword(*v),
+            Op::Reg { val: Val::Dw(v) | Val::AtMost(v) | Val::Odd(v), .. } => dword(*v),
+            Op::Reg { val: Val::NoBit(usual, bit), .. } => string(&(read_raw(p, n).and_then(|r| parse_u32(&r)).unwrap_or(*usual) & !bit).to_string()),
             Op::Reg { val: Val::Sz(s), .. } => string(s),
             Op::Dx { key, val } => string(&dx_set(&read_string(p, n).unwrap_or_default(), key, Some(val))),
         };
@@ -160,7 +211,7 @@ impl Op {
 pub fn status(id: &str) -> Status {
     let Some(t) = crate::tweaks::find(id) else { return Status::Unsupported("inconnu") };
     let build = windows_build();
-    if matches!(id, "windowed_opt" | "timer_global") && build < 22000 { return Status::Unsupported("Windows 11 requis"); }
+    if matches!(id, "windowed_opt" | "timer_global" | "widgets_off") && build < 22000 { return Status::Unsupported("Windows 11 requis"); }
     if id == "hags" && !hags().supported { return Status::Unsupported("Non proposé par le pilote graphique"); }
     let on = if id == "hags" && read_dword(r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode").is_none() { hags().enabled }
         else { ops(id).iter().all(Op::is_set) };
@@ -178,7 +229,8 @@ pub fn apply(id: &str) -> Result<(), String> {
         Saved { path: p.into(), name: n.into(), original: read_raw(p, n) }
     }).collect());
     b.save(t.admin).map_err(|e| format!("sauvegarde impossible, rien n'a été changé : {e}"))?;
-    for o in &ops {
+    // Ce qui est déjà bon n'est pas réécrit : on ne crée pas la clé d'un service absent.
+    for o in ops.iter().filter(|o| !o.is_set()) {
         if let Err(e) = o.set() { let _ = revert(id); return Err(e.to_string()); }
     }
     after(id);
@@ -200,8 +252,25 @@ pub fn revert(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Lance un outil de System32 sans fenêtre et attend sa fin.
+fn system_tool(name: &str, args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    let dir = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into()).join("System32");
+    std::process::Command::new(dir.join(name)).args(args).creation_flags(0x0800_0000).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
 fn after(id: &str) {
-    if id != "mouse_accel_off" { return }
+    match id {
+        // Seul l'outil de Windows crée ou supprime vraiment hiberfil.sys.
+        "hibernation_off" => { let on = !ops(id).iter().all(Op::is_set); system_tool("powercfg.exe", &["/hibernate", if on { "on" } else { "off" }]); return }
+        "sticky_keys" => {
+            let mut k = STICKYKEYS { cbSize: size_of::<STICKYKEYS>() as u32, dwFlags: read_string(STICKY, "Flags").and_then(|s| s.parse().ok()).unwrap_or(510) };
+            unsafe { SystemParametersInfoW(SPI_SETSTICKYKEYS, k.cbSize, (&raw mut k).cast(), 0); }
+            return
+        }
+        "mouse_accel_off" => {}
+        _ => return,
+    }
     let get = |n| read_string(r"HKCU\Control Panel\Mouse", n).and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
     let mut v = [get("MouseThreshold1"), get("MouseThreshold2"), get("MouseSpeed")];
     unsafe { SystemParametersInfoW(SPI_SETMOUSE, 0, v.as_mut_ptr().cast(), SPIF_SENDCHANGE); }
@@ -262,7 +331,8 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
-pub fn run_elevated(args: &[&str]) -> Result<(), String> {
+/// `minutes` : attente maximale.
+pub fn run_elevated(args: &[&str], minutes: u32) -> Result<(), String> {
     let exe = wide(&std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy());
     // Les arguments sont des identifiants internes sans espace ni guillemet.
     let (params, verb) = (wide(&args.join(" ")), wide("runas"));
@@ -279,11 +349,38 @@ pub fn run_elevated(args: &[&str]) -> Result<(), String> {
                 else { format!("Élévation impossible : {}", io::Error::last_os_error()) });
         }
         let h = Handle(i.hProcess);
-        if WaitForSingleObject(h.0, 300_000) != WAIT_OBJECT_0 { return Err("Le processus administrateur ne répond pas.".into()); }
+        if WaitForSingleObject(h.0, minutes * 60_000) != WAIT_OBJECT_0 { return Err("Le processus administrateur est trop long : il continue en arrière-plan.".into()); }
         let mut code = 1;
         GetExitCodeProcess(h.0, &mut code);
-        if code == 0 { Ok(()) } else { Err(format!("Certains réglages ont échoué (code {code}).")) }
+        if code == 0 { Ok(()) } else { Err(format!("L'opération a échoué en partie (code {code}).")) }
     }
+}
+
+/// Exécuté par le processus élevé : retire les composants Windows remplacés par des plus récents.
+pub fn clean_components() -> i32 { if system_tool("Dism.exe", &["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/Quiet"]) { 0 } else { 1 } }
+/// Exécuté par le processus élevé : TRIM d'un SSD. Refuse tout ce qui n'est pas la lettre d'un SSD présent.
+pub fn trim(letter: &str) -> i32 {
+    let ok = drives().iter().any(|d| d.letter() == letter && matches!(d.media, Media::Nvme | Media::Ssd));
+    if ok && system_tool("defrag.exe", &[letter, "/L"]) { 0 } else { 1 }
+}
+pub fn trim_enabled() -> bool { read_dword(r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem", "DisableDeleteNotification").unwrap_or(0) == 0 }
+
+/// Compression transparente de Windows (celle de CompactOS), ou retour à la normale.
+pub fn compress(dir: &Path, on: bool) -> bool {
+    let s = format!("/s:{}", dir.display());
+    let (verb, exe) = if on { ("/c", "/exe:xpress8k") } else { ("/u", "/exe") };
+    system_tool("compact.exe", &[verb, &s, "/a", "/i", "/q", exe])
+}
+/// Place réellement occupée par un fichier.
+pub fn disk_size(p: &Path, len: u64) -> u64 {
+    let mut hi = 0;
+    unsafe { let lo = windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW(wide(&p.to_string_lossy()).as_ptr(), &mut hi); if lo == u32::MAX && GetLastError() != 0 { len } else { (hi as u64) << 32 | lo as u64 } }
+}
+
+/// Montre un fichier ou un dossier dans l'Explorateur, sans rien ouvrir.
+pub fn reveal(p: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn();
 }
 
 pub fn open(target: &str) {
@@ -346,18 +443,50 @@ fn set_throttling(h: HANDLE, control: u32, state: u32) -> bool {
     unsafe { SetProcessInformation(h, ProcessPowerThrottling, (&raw const s).cast(), size_of_val(&s) as u32) != 0 }
 }
 
-/// Processus d'arrière-plan mis en mode éco, avec de quoi le remettre comme avant.
-pub struct Eco { pid: u32, started: u64, control: u32, state: u32 }
+/// Processus d'arrière-plan mis en mode efficacité, avec de quoi le remettre comme avant.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Eco { pid: u32, started: u64, control: u32, state: u32, class: Option<u32>, memory: Option<u32> }
 
-pub fn eco_on(names: &[String], skip: u32) -> Vec<Eco> {
+fn memory_priority(h: &Handle) -> Option<u32> {
+    unsafe {
+        let mut m = MEMORY_PRIORITY_INFORMATION { MemoryPriority: 0 };
+        (GetProcessInformation(h.0, ProcessMemoryPriority, (&raw mut m).cast(), size_of_val(&m) as u32) != 0).then_some(m.MemoryPriority)
+    }
+}
+fn set_memory_priority(h: &Handle, v: MEMORY_PRIORITY) -> bool {
+    let m = MEMORY_PRIORITY_INFORMATION { MemoryPriority: v };
+    unsafe { SetProcessInformation(h.0, ProcessMemoryPriority, (&raw const m).cast(), size_of_val(&m) as u32) != 0 }
+}
+
+fn session_of(pid: u32) -> Option<u32> { let mut s = 0; (unsafe { windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(pid, &mut s) } != 0).then_some(s) }
+
+/// Même recette que le « mode d'efficacité » du Gestionnaire des tâches, en un peu moins sévère :
+/// EcoQoS, priorité réduite, et mémoire rendue en premier si elle vient à manquer.
+/// `names` : liste de l'utilisateur. `all` : tous ses autres programmes, sauf ceux que `keep` protège.
+pub fn eco_on(names: &[String], all: bool, keep: impl Fn(&str) -> bool, game: u32) -> Vec<Eco> {
     let me = std::process::id();
-    processes().into_iter().filter(|(pid, n)| *pid != skip && *pid != me && names.iter().any(|x| x.eq_ignore_ascii_case(n))).filter_map(|(pid, _)| {
+    let mine = session_of(me);
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + "\\";
+    // Les processus voisins du jeu (son lanceur interne, son moteur web) restent à pleine vitesse.
+    let home = process_path(game).and_then(|p| p.parent().map(|p| p.to_string_lossy().to_lowercase() + "\\")).filter(|_| game != 0);
+    processes().into_iter().filter(|(pid, n)| {
+        if *pid < 8 || *pid == game || *pid == me || keep(n) { return false; }
+        if names.iter().any(|x| x.eq_ignore_ascii_case(n)) { return true; }
+        if !all || session_of(*pid) != mine { return false; }
+        let Some(path) = process_path(*pid).map(|p| p.to_string_lossy().to_lowercase()) else { return false };
+        !path.starts_with(&windows) && home.as_ref().is_none_or(|h| !path.starts_with(h))
+    }).filter_map(|(pid, _)| {
         let h = open_process(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION)?;
         let old = throttling(&h)?;
         // Déjà en éco (les navigateurs le font sur leurs onglets cachés) : on n'y touche pas.
         if old.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED != 0 { return None; }
-        set_throttling(h.0, old.ControlMask | PROCESS_POWER_THROTTLING_EXECUTION_SPEED, old.StateMask | PROCESS_POWER_THROTTLING_EXECUTION_SPEED)
-            .then(|| Eco { pid, started: started_at(&h), control: old.ControlMask, state: old.StateMask })
+        if !set_throttling(h.0, old.ControlMask | PROCESS_POWER_THROTTLING_EXECUTION_SPEED, old.StateMask | PROCESS_POWER_THROTTLING_EXECUTION_SPEED) { return None; }
+        let mut e = Eco { pid, started: started_at(&h), control: old.ControlMask, state: old.StateMask, class: None, memory: None };
+        // Une priorité choisie par le programme lui-même est respectée.
+        let class = unsafe { GetPriorityClass(h.0) };
+        if class == NORMAL_PRIORITY_CLASS && unsafe { SetPriorityClass(h.0, BELOW_NORMAL_PRIORITY_CLASS) } != 0 { e.class = Some(class); }
+        if let Some(m) = memory_priority(&h).filter(|m| *m > MEMORY_PRIORITY_LOW) && set_memory_priority(&h, MEMORY_PRIORITY_LOW) { e.memory = Some(m); }
+        Some(e)
     }).collect()
 }
 
@@ -366,6 +495,8 @@ pub fn eco_off(list: Vec<Eco>) {
         // Un pid peut avoir été réutilisé : on vérifie que c'est bien le même processus.
         if let Some(h) = open_process(e.pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION).filter(|h| started_at(h) == e.started) {
             set_throttling(h.0, e.control, e.state);
+            if let Some(c) = e.class && unsafe { GetPriorityClass(h.0) } == BELOW_NORMAL_PRIORITY_CLASS { unsafe { SetPriorityClass(h.0, c); } }
+            if let Some(m) = e.memory { set_memory_priority(&h, m); }
         }
     }
 }
@@ -653,17 +784,64 @@ pub fn set_startup(name: &str, on: bool) -> Result<(), String> {
 }
 
 /// (libre, total) du disque système.
-pub fn disk() -> (u64, u64) {
+pub fn disk() -> (u64, u64) { space(&std::env::var("SystemDrive").map(|d| d + "\\").unwrap_or_else(|_| "C:\\".into())).unwrap_or((0, 0)) }
+fn space(root: &str) -> Option<(u64, u64)> {
     let (mut free, mut total) = (0, 0);
-    unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide("C:\\").as_ptr(), &mut free, &mut total, null_mut()); }
-    (free, total)
+    (unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide(root).as_ptr(), &mut free, &mut total, null_mut()) } != 0 && total > 0).then_some((free, total))
 }
 
-/// Corbeille : (octets, éléments).
-pub fn trash() -> (u64, u64) {
-    unsafe { let mut i: SHQUERYRBINFO = zeroed(); i.cbSize = size_of::<SHQUERYRBINFO>() as u32; if SHQueryRecycleBinW(null(), &mut i) == 0 { (i.i64Size as u64, i.i64NumItems as u64) } else { (0, 0) } }
+/// Tous les disques fixes et clés USB, avec leur type réel. Aucun droit particulier requis.
+pub fn drives() -> Vec<Drive> {
+    use windows_sys::Win32::{Storage::FileSystem::*, System::Diagnostics::Debug::*};
+    // Un lecteur de cartes vide ne doit pas ouvrir de fenêtre d'erreur.
+    let mut before = 0;
+    unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut before); }
+    let mask = unsafe { GetLogicalDrives() };
+    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_uppercase();
+    let v = (0..26u8).filter(|i| mask >> i & 1 == 1).filter_map(|i| {
+        let letter = format!("{}:", (b'A' + i) as char);
+        let root = format!("{letter}\\");
+        let r = wide(&root);
+        let kind = unsafe { GetDriveTypeW(r.as_ptr()) };
+        // 2 : amovible, 3 : fixe. Ni réseau, ni CD.
+        if kind != 2 && kind != 3 { return None; }
+        let (free, total) = space(&root).filter(|s| s.1 > 1 << 30)?;
+        let (mut name, mut fs) = ([0u16; 261], [0u16; 64]);
+        unsafe { GetVolumeInformationW(r.as_ptr(), name.as_mut_ptr(), 261, null_mut(), null_mut(), null_mut(), fs.as_mut_ptr(), 64); }
+        let (media, model) = drive_kind(&letter);
+        Some(Drive { system: letter == system, label: from_wide(&name), model, media: if kind == 2 { Media::Usb } else { media }, free, total, ntfs: from_wide(&fs) == "NTFS", root: root.into() })
+    }).collect();
+    unsafe { SetThreadErrorMode(before, null_mut()); }
+    v
 }
-pub fn empty_trash() -> bool { unsafe { SHEmptyRecycleBinW(null_mut(), null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) == 0 } }
+fn drive_kind(letter: &str) -> (Media, String) {
+    use windows_sys::Win32::{Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
+    unsafe {
+        // Accès 0 : on interroge le disque sans pouvoir le lire ni l'écrire.
+        let h = Handle(CreateFileW(wide(&format!(r"\\.\{letter}")).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()));
+        if h.0 == INVALID_HANDLE_VALUE { return (Media::Unknown, String::new()); }
+        let ask = |id, out: &mut [u64]| {
+            let mut q: STORAGE_PROPERTY_QUERY = zeroed();
+            (q.PropertyId, q.QueryType) = (id, PropertyStandardQuery);
+            let mut n = 0;
+            (DeviceIoControl(h.0, IOCTL_STORAGE_QUERY_PROPERTY, (&raw const q).cast(), size_of_val(&q) as u32, out.as_mut_ptr().cast(), size_of_val(out) as u32, &mut n, null_mut()) != 0).then_some(n as usize)
+        };
+        let (mut seek, mut buf) = ([0u64; 2], [0u64; 128]);
+        let spins = ask(StorageDeviceSeekPenaltyProperty, &mut seek).map(|_| (*seek.as_ptr().cast::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).IncursSeekPenalty);
+        let Some(n) = ask(StorageDeviceProperty, &mut buf) else { return (Media::Unknown, String::new()) };
+        let d = &*buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>();
+        let bytes = std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n.min(1024));
+        let text = |o: u32| if o == 0 { String::new() } else { bytes.get(o as usize..).map_or(String::new(), |b| String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]).trim().to_string()) };
+        let media = match d.BusType { b if b == BusTypeNvme => Media::Nvme, b if b == BusTypeUsb => Media::Usb, _ => match spins { Some(s) if s as u8 != 0 => Media::Hdd, Some(_) => Media::Ssd, None => Media::Unknown } };
+        (media, text(d.ProductIdOffset))
+    }
+}
+
+/// Corbeille d'un disque : (octets, éléments).
+pub fn trash(root: &Path) -> (u64, u64) {
+    unsafe { let mut i: SHQUERYRBINFO = zeroed(); i.cbSize = size_of::<SHQUERYRBINFO>() as u32; if SHQueryRecycleBinW(wide(&root.to_string_lossy()).as_ptr(), &mut i) == 0 { (i.i64Size as u64, i.i64NumItems as u64) } else { (0, 0) } }
+}
+pub fn empty_trash(root: &Path) -> bool { unsafe { SHEmptyRecycleBinW(null_mut(), wide(&root.to_string_lossy()).as_ptr(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) == 0 } }
 
 /// Barre de titre assortie au décor (Windows 11).
 pub fn dark_title() {
@@ -912,11 +1090,12 @@ mod tests {
         let (mut game, mut bg, mut safe) = (spawn("rizjeu.exe"), spawn("rizfond.exe"), spawn("rizprotege.exe"));
         let class = |pid| unsafe { GetPriorityClass(open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap().0) };
         let eco = |pid| throttling(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap()).unwrap().StateMask & 1 == 1;
+        let memory = |pid| memory_priority(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap()).unwrap();
         let wait = |what: &str, f: &dyn Fn() -> bool| { let t = Instant::now(); while !f() { assert!(t.elapsed() < Duration::from_secs(15), "délai dépassé : {what}"); sleep(Duration::from_millis(100)); } };
         let origin = active_plan();
         // La priorité de départ est héritée du lanceur : pas toujours « normale ».
         let start = class(game.id());
-        let mut c = Config { eco_list: vec!["rizfond.exe".into()], power: if plan { Power::High } else { Power::Keep }, ..Default::default() };
+        let mut c = Config { eco_all: false, eco_list: vec!["rizfond.exe".into()], power: if plan { Power::High } else { Power::Keep }, ..Default::default() };
         let p = |id: &str, protected| Profile { id: id.into(), name: id.into(), exes: vec![format!("{id}.exe")], protected, anticheat: if protected { "Test".into() } else { String::new() }, priority: Priority::High, high_gpu: false, ..Default::default() };
         // Le test ne doit réagir qu'à ses faux jeux, pas à un vrai jeu déjà ouvert.
         for b in crate::games::builtin() { c.profiles.insert(b.id.clone(), Profile { exes: vec![], ..b.clone() }); }
@@ -928,6 +1107,7 @@ mod tests {
         let notes = e.shared.lock().unwrap().active.as_ref().map(|a| (a.game.clone(), a.notes.clone()));
         assert_eq!(class(game.id()), HIGH_PRIORITY_CLASS, "{notes:?}");
         assert!(eco(bg.id()), "arrière-plan en éco");
+        assert_eq!((class(bg.id()), memory(bg.id())), (start.max(BELOW_NORMAL_PRIORITY_CLASS), MEMORY_PRIORITY_LOW), "priorité et mémoire réduites");
         // Fermer l'app en pleine partie rend sa priorité au jeu.
         e.shutdown();
         assert_eq!(class(game.id()), start, "priorité rendue");
@@ -938,6 +1118,7 @@ mod tests {
         game.kill().unwrap(); game.wait().unwrap();
         wait("fin de session", &|| !active(&e));
         assert!(!eco(bg.id()), "arrière-plan restauré");
+        assert_eq!((class(bg.id()), memory(bg.id())), (start, MEMORY_PRIORITY_NORMAL), "tout est rendu");
         assert_eq!(active_plan(), origin, "plan d'origine");
         // Jeu protégé : le reste s'applique, mais le processus n'est pas touché.
         let before = class(safe.id());
@@ -952,5 +1133,67 @@ mod tests {
         for p in [&mut bg, &mut safe] { let _ = p.kill(); let _ = p.wait(); }
         sleep(Duration::from_millis(300));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test] fn disques_du_pc() {
+        let d = drives();
+        let c = d.iter().find(|d| d.system).expect("disque système");
+        assert!(c.total > 0 && c.free < c.total && c.ntfs);
+        assert_eq!((c.free / 1_000_000_000, c.total), (disk().0 / 1_000_000_000, disk().1));
+        assert_eq!(trim("C: /X"), 1, "lettre inconnue refusée");
+        assert_eq!(trim("ZZ:"), 1);
+    }
+    #[test] fn valeurs_souples() {
+        assert_eq!(parse_u32(&string("510")), Some(510));
+        assert_eq!(as_dword(&dword(0x8000_0001)), Some(0x8000_0001));
+        assert_eq!(as_dword(&(4, vec![1])), None, "valeur tronquée");
+    }
+    /// Mode maximum : prend un programme inconnu, laisse ceux qu'on protège et les voisins du jeu, puis rend tout.
+    #[test] #[ignore = "règle de vrais processus de test"]
+    fn reel_mode_maximum() {
+        let base = std::env::temp_dir().join(format!("rizboost-max-{}", std::process::id()));
+        let spawn = |dir: &str, name: &str| {
+            let d = base.join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            let exe = d.join(name);
+            std::fs::copy(r"C:\Windows\System32\ping.exe", &exe).unwrap();
+            std::process::Command::new(exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap()
+        };
+        let mut p = [spawn("a", "rizmax-fond.exe"), spawn("a", "rizmax-voix.exe"), spawn("jeu", "rizmax-jeu.exe"), spawn("jeu", "rizmax-voisin.exe")];
+        let id = p.each_ref().map(|c| c.id());
+        // Tout ce qui n'est pas à ce test est protégé : aucun vrai programme n'est touché.
+        let list = eco_on(&[], true, |n| !n.starts_with("rizmax-") || n == "rizmax-voix.exe", id[2]);
+        let touched: Vec<u32> = list.iter().map(|e| e.pid).collect();
+        // Le journal passe par le disque en cas d'arrêt brutal.
+        let list: Vec<Eco> = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
+        let state = |pid| throttling(&open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).unwrap()).unwrap().StateMask & 1;
+        let during = id.map(state);
+        eco_off(list);
+        let after = id.map(state);
+        for c in &mut p { let _ = c.kill(); let _ = c.wait(); }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(base);
+        assert_eq!(touched, [id[0]]);
+        assert_eq!((during, after), ([1, 0, 0, 0], [0; 4]));
+    }
+    /// Compression : contenu intact, place gagnée, retour exact.
+    #[test] #[ignore = "compresse un dossier de test"]
+    fn reel_compression() {
+        let d = std::env::temp_dir().join(format!("rizboost compression {}", std::process::id()));
+        std::fs::create_dir_all(d.join("sous dossier")).unwrap();
+        let data: Vec<u8> = (0..8 << 20).map(|i| (i / 512 % 251) as u8).collect();
+        let f = d.join("sous dossier/monde.pak");
+        std::fs::write(&f, &data).unwrap();
+        let size = || crate::disks::game_size("", &d, None);
+        let start = size();
+        assert!(compress(&d, true));
+        let packed = size();
+        assert_eq!(std::fs::read(&f).unwrap(), data, "contenu intact");
+        assert!(compress(&d, false));
+        let end = size();
+        let same = std::fs::read(&f).unwrap() == data;
+        std::fs::remove_dir_all(&d).unwrap();
+        eprintln!("compression : {} -> {} -> {}", start.disk, packed.disk, end.disk);
+        assert!(packed.size == start.size && packed.disk < start.disk / 2 && end.disk == start.disk && same);
     }
 }
