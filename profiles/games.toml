@@ -1,0 +1,585 @@
+# Profils intégrés. `anticheat` non vide => `protected = true` : RizBoost ne touche pas au processus.
+
+[[game]]
+id = "cs2"
+name = "Counter-Strike 2"
+exes = ["cs2.exe", "cs2"]
+steam = 730
+protected = true
+anticheat = "VAC"
+linux = "Natif"
+tips = [
+  "Jeu très dépendant du processeur : baissez surtout les ombres et l'anticrénelage MSAA.",
+  "Les options -high et -threads n'apportent rien : laissez les options de lancement vides.",
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+  "N'utilisez pas les anciens outils qui modifient les fichiers du jeu (Anti-Lag+ de 2023) : ils ont déclenché des bannissements VAC.",
+]
+
+[[game]]
+id = "valorant"
+name = "VALORANT"
+exes = ["VALORANT-Win64-Shipping.exe"]
+protected = true
+anticheat = "Vanguard"
+linux = "Impossible (Vanguard)"
+tips = [
+  "Vanguard peut exiger TPM, Secure Boot et l'intégrité de la mémoire : ne les coupez pas pour ce jeu.",
+  "Activez le rendu multithread.",
+  "Cochez la fréquence de l'écran dans les options vidéo du jeu : certains jeux repartent à 60 Hz.",
+]
+
+[[game]]
+id = "lol"
+name = "League of Legends"
+exes = ["League of Legends.exe"]
+protected = true
+anticheat = "Vanguard"
+linux = "Impossible (Vanguard)"
+tips = [
+  "Dépend surtout d'un seul cœur : les ombres et la densité des effets sont les réglages qui comptent.",
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "fortnite"
+name = "Fortnite"
+exes = ["FortniteClient-Win64-Shipping.exe"]
+protected = true
+anticheat = "Easy Anti-Cheat / BattlEye"
+linux = "Impossible (anti-cheat)"
+tips = [
+  "Le mode de rendu « Performance » donne le plus d'images par seconde.",
+  "En DirectX 12, les premières parties saccadent le temps de compiler les shaders.",
+  "Le ray tracing est le réglage le plus coûteux : coupez-le en premier.",
+]
+
+[[game]]
+id = "apex"
+name = "Apex Legends"
+exes = ["r5apex.exe", "r5apex_dx12.exe"]
+steam = 1172470
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Bloqué par l'éditeur depuis fin 2024"
+tips = [
+  "Mettez le budget de textures sous la mémoire de votre carte.",
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "overwatch2"
+name = "Overwatch 2"
+exes = ["Overwatch.exe"]
+steam = 2357570
+protected = true
+anticheat = "Anti-cheat Blizzard"
+linux = "Proton"
+tips = [
+  "Réduisez la mise en mémoire tampon (Reduce Buffering) si votre carte n'est pas à fond.",
+  "Cochez la fréquence de l'écran dans les options vidéo du jeu : certains jeux repartent à 60 Hz.",
+]
+
+[[game]]
+id = "r6"
+name = "Rainbow Six Siege"
+exes = ["RainbowSix.exe", "RainbowSix_Vulkan.exe", "RainbowSix_DX11.exe"]
+steam = 359550
+protected = true
+anticheat = "BattlEye"
+linux = "Impossible (BattlEye non activé)"
+tips = [
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+  "Cochez la fréquence de l'écran dans les options vidéo du jeu : certains jeux repartent à 60 Hz.",
+]
+
+[[game]]
+id = "rivals"
+name = "Marvel Rivals"
+exes = ["Marvel-Win64-Shipping.exe"]
+steam = 2767030
+protected = true
+anticheat = "Anti-cheat NetEase"
+linux = "Proton"
+tips = [
+  "L'illumination globale Lumen est le réglage le plus lourd : baissez-la en premier.",
+  "Laissez finir la compilation des shaders au premier lancement, sinon le jeu saccade.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "pubg"
+name = "PUBG: Battlegrounds"
+exes = ["TslGame.exe"]
+steam = 578080
+protected = true
+anticheat = "BattlEye"
+linux = "Impossible (BattlEye non activé)"
+tips = [
+  "Gardez l'anticrénelage et les textures, baissez ombres et effets.",
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "cod"
+name = "Call of Duty / Warzone"
+exes = ["cod.exe", "cod*-cod.exe"]
+steam = 1938090
+protected = true
+anticheat = "Ricochet"
+linux = "Impossible (Ricochet)"
+tips = [
+  "Laissez finir la compilation des shaders dans le menu avant de lancer une partie.",
+  "Mettez la cible de mémoire vidéo autour de 80 %.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "bf6"
+name = "Battlefield 6"
+exes = ["bf6.exe"]
+steam = 2807960
+protected = true
+anticheat = "EA Javelin"
+linux = "Impossible (Javelin)"
+tips = [
+  "Secure Boot est obligatoire.",
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "rocketleague"
+name = "Rocket League"
+exes = ["RocketLeague.exe"]
+steam = 252950
+protected = true
+anticheat = "Anti-cheat en ligne (par prudence)"
+linux = "Selon l'anti-cheat : à vérifier"
+tips = [
+  "Coupez la synchronisation verticale et limitez dans le jeu.",
+  "Cochez la fréquence de l'écran dans les options vidéo du jeu : certains jeux repartent à 60 Hz.",
+]
+
+[[game]]
+id = "gtav"
+name = "Grand Theft Auto V"
+exes = ["GTA5.exe", "GTA5_Enhanced.exe", "PlayGTAV.exe"]
+steam = 271590
+protected = true
+anticheat = "BattlEye (en ligne)"
+linux = "Solo seulement"
+tips = [
+  "Au-delà d'environ 180 images par seconde, l'ancienne version saccade : limitez en dessous.",
+  "L'herbe et le MSAA sont les réglages les plus coûteux.",
+]
+
+[[game]]
+id = "fivem"
+name = "FiveM"
+exes = ["FiveM_*GTAProcess.exe", "FiveM.exe"]
+protected = true
+anticheat = "Anti-cheat des serveurs"
+linux = "Non officiel"
+tips = [
+  "Les saccades viennent surtout des scripts du serveur : comparez avec un autre serveur avant de tout baisser.",
+]
+
+[[game]]
+id = "eldenring"
+name = "Elden Ring"
+exes = ["eldenring.exe"]
+steam = 1245620
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Proton"
+tips = [
+  "Le jeu est bloqué à 60 images par seconde : visez la régularité.",
+  "Le ray tracing est le réglage le plus coûteux : coupez-le en premier.",
+]
+
+[[game]]
+id = "rust"
+name = "Rust"
+exes = ["RustClient.exe"]
+steam = 252490
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Serveurs protégés impossibles"
+tips = [
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Prévoyez au moins 16 Go de RAM : le jeu en consomme beaucoup.",
+]
+
+[[game]]
+id = "tarkov"
+name = "Escape from Tarkov"
+exes = ["EscapeFromTarkov.exe"]
+protected = true
+anticheat = "BattlEye"
+linux = "Impossible en ligne officiel"
+tips = [
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Le nettoyeur de RAM automatique du jeu peut provoquer des à-coups : testez sans.",
+]
+
+[[game]]
+id = "destiny2"
+name = "Destiny 2"
+exes = ["destiny2.exe"]
+steam = 1085660
+protected = true
+anticheat = "BattlEye"
+linux = "Interdit par l'éditeur (risque de ban)"
+tips = [
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "dota2"
+name = "Dota 2"
+exes = ["dota2.exe", "dota2"]
+steam = 570
+protected = true
+anticheat = "VAC"
+linux = "Natif"
+tips = [
+  "Très dépendant du processeur : les ombres comptent plus que les textures.",
+]
+
+[[game]]
+id = "deadlock"
+name = "Deadlock"
+exes = ["deadlock.exe", "project8.exe"]
+steam = 1422450
+protected = true
+anticheat = "VAC"
+linux = "Proton"
+tips = [
+  "Laissez finir la compilation des shaders au premier lancement, sinon le jeu saccade.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "finals"
+name = "THE FINALS"
+exes = ["Discovery.exe", "Discovery-d.exe"]
+steam = 2073850
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Proton"
+tips = [
+  "L'illumination globale est le réglage le plus lourd.",
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+]
+
+[[game]]
+id = "arcraiders"
+name = "ARC Raiders"
+exes = ["PioneerGame.exe"]
+steam = 1808500
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Proton"
+tips = [
+  "Baissez l'illumination globale avant le reste.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "helldivers2"
+name = "HELLDIVERS 2"
+exes = ["helldivers2.exe"]
+steam = 553850
+protected = true
+anticheat = "GameGuard"
+linux = "Proton"
+tips = [
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Baissez le brouillard et l'éclairage volumétriques.",
+]
+
+[[game]]
+id = "dbd"
+name = "Dead by Daylight"
+exes = ["DeadByDaylight-Win64-Shipping.exe"]
+steam = 381210
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Proton"
+tips = [
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "roblox"
+name = "Roblox"
+exes = ["RobloxPlayerBeta.exe"]
+protected = true
+anticheat = "Hyperion"
+linux = "Via Sober"
+tips = [
+  "Réglez la limite d'images dans les paramètres du jeu : elle est de 60 par défaut.",
+]
+
+[[game]]
+id = "genshin"
+name = "Genshin Impact"
+exes = ["GenshinImpact.exe", "YuanShen.exe"]
+protected = true
+anticheat = "Anti-cheat HoYoverse"
+linux = "Non officiel"
+tips = [
+  "Bloqué à 60 images par seconde : montez plutôt l'échelle de rendu.",
+]
+
+[[game]]
+id = "fc"
+name = "EA SPORTS FC"
+exes = ["FC24.exe", "FC25.exe", "FC26.exe"]
+protected = true
+anticheat = "EA Javelin"
+linux = "Impossible (Javelin)"
+tips = [
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "raceroom"
+name = "RaceRoom Racing Experience"
+exes = ["RRRE64.exe", "RRRE.exe"]
+steam = 211500
+protected = true
+anticheat = "Anti-cheat en ligne (par prudence)"
+linux = "Proton"
+tips = [
+  "Limité par un seul cœur : réduisez le nombre de voitures visibles et les rétroviseurs.",
+  "Coupez les ombres en premier, elles coûtent le plus en peloton.",
+  "Avec un écran FreeSync / G-Sync, limitez les images par seconde un peu sous la fréquence de l'écran.",
+]
+
+[[game]]
+id = "iracing"
+name = "iRacing"
+exes = ["iRacingSim64DX11.exe"]
+steam = 266410
+protected = true
+anticheat = "Easy Anti-Cheat"
+linux = "Non officiel"
+tips = [
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Réduisez les voitures affichées et les rétroviseurs virtuels.",
+]
+
+[[game]]
+id = "acc"
+name = "Assetto Corsa Competizione"
+exes = ["AC2-Win64-Shipping.exe"]
+steam = 805550
+priority = "high"
+linux = "Proton"
+tips = [
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Réduisez le nombre d'adversaires visibles et la qualité des rétroviseurs.",
+]
+
+[[game]]
+id = "ac"
+name = "Assetto Corsa"
+exes = ["acs.exe", "acs_x86.exe"]
+steam = 244210
+priority = "high"
+linux = "Proton"
+tips = [
+  "Avec Custom Shaders Patch, baissez les reflets et les ombres dynamiques en premier.",
+]
+
+[[game]]
+id = "lmu"
+name = "Le Mans Ultimate"
+exes = ["Le Mans Ultimate.exe"]
+steam = 2399420
+protected = true
+anticheat = "Anti-cheat en ligne (par prudence)"
+linux = "À vérifier"
+tips = [
+  "Réduisez les voitures visibles et les rétroviseurs.",
+]
+
+[[game]]
+id = "fh5"
+name = "Forza Horizon 5"
+exes = ["ForzaHorizon5.exe"]
+steam = 1551360
+protected = true
+anticheat = "Anti-cheat Microsoft (par prudence)"
+linux = "Proton"
+tips = [
+  "Le ray tracing est le réglage le plus coûteux : coupez-le en premier.",
+  "Lancez le test intégré après chaque changement de réglage.",
+]
+
+[[game]]
+id = "cyberpunk"
+name = "Cyberpunk 2077"
+exes = ["Cyberpunk2077.exe"]
+steam = 1091500
+linux = "Proton"
+tips = [
+  "Le ray tracing est le réglage le plus coûteux : coupez-le en premier.",
+  "Densité de la foule : le réglage qui soulage le plus le processeur.",
+  "Ryzen : l'option SMT des réglages de jeu mérite un test sur « Auto » et « Activé ».",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "rdr2"
+name = "Red Dead Redemption 2"
+exes = ["RDR2.exe"]
+steam = 1174180
+linux = "Proton"
+tips = [
+  "Comparez Vulkan et DirectX 12 : le meilleur dépend de la carte.",
+  "La qualité de l'eau et l'éclairage volumétrique coûtent le plus.",
+]
+
+[[game]]
+id = "witcher3"
+name = "The Witcher 3"
+exes = ["witcher3.exe"]
+steam = 292030
+linux = "Proton"
+tips = [
+  "La version DirectX 11 est nettement plus légère pour le processeur.",
+  "Le ray tracing est le réglage le plus coûteux : coupez-le en premier.",
+]
+
+[[game]]
+id = "bg3"
+name = "Baldur's Gate 3"
+exes = ["bg3.exe", "bg3_dx11.exe"]
+steam = 1086940
+priority = "high"
+linux = "Natif (Steam Deck) / Proton"
+tips = [
+  "L'acte 3 est limité par le processeur : baissez la foule animée.",
+  "Essayez DirectX 11 et Vulkan.",
+]
+
+[[game]]
+id = "hogwarts"
+name = "Hogwarts Legacy"
+exes = ["HogwartsLegacy.exe"]
+steam = 990080
+linux = "Proton"
+tips = [
+  "Laissez finir la compilation des shaders au premier lancement, sinon le jeu saccade.",
+  "Le ray tracing est le réglage le plus coûteux : coupez-le en premier.",
+  "16 Go de RAM est un minimum réel.",
+]
+
+[[game]]
+id = "stalker2"
+name = "S.T.A.L.K.E.R. 2"
+exes = ["Stalker2-Win64-Shipping.exe"]
+steam = 1643320
+priority = "high"
+linux = "Proton"
+tips = [
+  "Laissez finir la compilation des shaders au premier lancement, sinon le jeu saccade.",
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "starfield"
+name = "Starfield"
+exes = ["Starfield.exe"]
+steam = 1716740
+priority = "high"
+linux = "Proton"
+tips = [
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Densité de la foule et ombres : les deux réglages à baisser d'abord.",
+]
+
+[[game]]
+id = "mhwilds"
+name = "Monster Hunter Wilds"
+exes = ["MonsterHunterWilds.exe"]
+steam = 2246340
+protected = true
+anticheat = "Anti-triche Capcom"
+linux = "Proton"
+tips = [
+  "Laissez finir la compilation des shaders au premier lancement, sinon le jeu saccade.",
+  "Jeu limité par le processeur : baisser la résolution n'aide presque pas, réduisez plutôt foule, distance d'affichage et simulation.",
+  "Limité par la carte graphique : passez le DLSS / FSR en mode Qualité avant de baisser les textures.",
+]
+
+[[game]]
+id = "palworld"
+name = "Palworld"
+exes = ["Palworld-Win64-Shipping.exe"]
+steam = 1623730
+protected = true
+anticheat = "Anti-cheat des serveurs (par prudence)"
+linux = "Proton"
+tips = [
+  "La distance d'affichage et le nombre de Pals dans la base pèsent le plus.",
+]
+
+[[game]]
+id = "poe2"
+name = "Path of Exile / Path of Exile 2"
+exes = ["PathOfExile.exe", "PathOfExileSteam.exe", "PathOfExile_x64.exe", "PathOfExile_x64Steam.exe"]
+steam = 2694490
+protected = true
+anticheat = "Anti-triche serveur (par prudence)"
+linux = "Proton"
+tips = [
+  "Comparez Vulkan et DirectX 12.",
+  "Activez la résolution dynamique pour les gros combats.",
+]
+
+[[game]]
+id = "minecraft"
+name = "Minecraft Java"
+exes = ["javaw.exe", "java"]
+hint = "Minecraft|Lunar|Badlion|Feather"
+linux = "Natif"
+tips = [
+  "Sodium et Lithium apportent bien plus que n'importe quel réglage de Windows.",
+  "4 à 6 Go de mémoire suffisent : en donner trop provoque des pauses.",
+]
+
+[[game]]
+id = "minecraft-bedrock"
+name = "Minecraft Bedrock"
+exes = ["Minecraft.Windows.exe"]
+linux = "Non officiel"
+tips = [
+  "Baissez la distance de simulation avant la distance d'affichage.",
+]
+
+[[game]]
+id = "cities2"
+name = "Cities: Skylines II"
+exes = ["Cities2.exe"]
+steam = 949230
+priority = "high"
+linux = "Proton"
+tips = [
+  "Coupez la profondeur de champ et baissez l'illumination globale.",
+  "Une grande ville est limitée par le processeur, pas par la carte graphique.",
+]
+
+[[game]]
+id = "factorio"
+name = "Factorio"
+exes = ["factorio.exe", "factorio"]
+steam = 427520
+priority = "high"
+linux = "Natif"
+tips = [
+  "Dépend surtout du cache et de la latence mémoire : activez EXPO / XMP.",
+]

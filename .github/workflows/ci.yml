@@ -1,0 +1,76 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, bin: rizboost.exe, asset: rizboost-windows-x86_64.exe }
+          # Version ancienne d'Ubuntu : le binaire marche alors sur plus de distributions.
+          - { os: ubuntu-22.04, bin: rizboost, asset: rizboost-linux-x86_64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: Le tag correspond à Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: grep -q "^version = \"${GITHUB_REF_NAME#v}\"$" Cargo.toml
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Tests réels Windows (registre, session, plan d'alimentation)
+        if: runner.os == 'Windows'
+        env:
+          RIZBOOST_TEST_PLAN: "1"
+        run: cargo test --locked -- --ignored --test-threads=1 --nocapture
+      - run: cargo build --locked --release
+      - name: Test réel Linux (sysctl appliqué puis restauré)
+        if: runner.os == 'Linux'
+        run: |
+          key=/proc/sys/vm/max_map_count
+          sudo sysctl -w vm.max_map_count=65530
+          sudo target/release/rizboost --helper apply max_map_count
+          test "$(cat $key)" = 1048576
+          grep -q "vm.max_map_count = 1048576" /etc/sysctl.d/99-rizboost.conf
+          sudo target/release/rizboost --helper revert max_map_count
+          test "$(cat $key)" = 65530
+          test ! -e /etc/sysctl.d/99-rizboost.conf
+          ! sudo target/release/rizboost --helper apply inconnu
+      - run: mkdir dist && cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist && sha256sum rizboost-* > SHA256SUMS.txt && cd ..
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p=($2==v);next} p' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "RizBoost ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
